@@ -5,16 +5,33 @@ import type { TrainObservation } from '../domain/index.ts';
 import { AuthorizedFeedAdapter } from './adapters/authorized-adapter.ts';
 import { DemoFeedAdapter } from './adapters/demo-adapter.ts';
 import type { FeedQuery, TrainStatusAdapter } from './adapters/adapter.ts';
+import type { ThirdPartyAuthMode } from './adapters/payload-normalizer.ts';
 
 const ddbClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const ebClient = new EventBridgeClient({});
 
-function selectAdapter(): TrainStatusAdapter {
+const VALID_AUTH_MODES = new Set<ThirdPartyAuthMode>([
+  'bearer',
+  'x-api-key',
+  'x-rapidapi-key',
+  'query',
+  'none',
+]);
+
+export function selectAdapter(): TrainStatusAdapter {
   const mode = process.env.TRAIN_FEED_PROVIDER ?? 'demo';
-  if (mode === 'authorized_ntes') {
+  if (mode === 'authorized_ntes' || mode === 'third_party') {
+    const rawAuthMode = (process.env.AUTHORIZED_FEED_AUTH_MODE ?? 'bearer') as ThirdPartyAuthMode;
     return new AuthorizedFeedAdapter({
       baseUrl: process.env.AUTHORIZED_FEED_BASE_URL,
       apiKey: process.env.AUTHORIZED_FEED_API_KEY,
+      providerName: process.env.AUTHORIZED_FEED_PROVIDER_NAME || 'authorized_ntes_adapter',
+      statusPath: process.env.AUTHORIZED_FEED_STATUS_PATH || '/v1/trains/status',
+      authMode: VALID_AUTH_MODES.has(rawAuthMode) ? rawAuthMode : 'bearer',
+      rapidApiHost: process.env.AUTHORIZED_FEED_RAPIDAPI_HOST,
+      trainParam: process.env.AUTHORIZED_FEED_TRAIN_PARAM,
+      dateParam: process.env.AUTHORIZED_FEED_DATE_PARAM,
+      apiKeyParam: process.env.AUTHORIZED_FEED_API_KEY_PARAM,
     });
   }
   return new DemoFeedAdapter();
@@ -61,8 +78,9 @@ export interface IngestionPollEvent {
 
 export async function handler(event: IngestionPollEvent): Promise<{ processed: number; observations: TrainObservation[] }> {
   const adapter = selectAdapter();
+  const istToday = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
   const queries = event.queries ?? [
-    { trainNumber: '12004', travelDate: new Date().toISOString().slice(0, 10) },
+    { trainNumber: '12004', travelDate: istToday },
   ];
 
   const observations: TrainObservation[] = [];

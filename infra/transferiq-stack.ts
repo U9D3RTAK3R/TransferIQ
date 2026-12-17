@@ -211,9 +211,12 @@ export class TransferIqStack extends cdk.Stack {
       environment: {
         OBSERVATIONS_TABLE_NAME: observationsTable.tableName,
         TRIPS_TABLE_NAME: tripsTable.tableName,
+        EVENT_BUS_NAME: eventBus.eventBusName,
+        TRAIN_FEED_PROVIDER: 'demo',
       },
     });
-    observationsTable.grantReadData(apiLambda);
+    observationsTable.grantReadWriteData(apiLambda);
+    eventBus.grantPutEventsTo(apiLambda);
     tripsTable.grantReadWriteData(apiLambda);
 
     const httpApi = new apigwv2.HttpApi(this, 'TransferIqHttpApi', {
@@ -233,6 +236,11 @@ export class TransferIqStack extends cdk.Stack {
       'TripApiIntegration',
       apiLambda
     );
+    httpApi.addRoutes({
+      path: '/trains/status',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: apiIntegration,
+    });
     httpApi.addRoutes({
       path: '/trips',
       methods: [apigwv2.HttpMethod.POST],

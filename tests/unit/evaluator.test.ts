@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildIstIsoTimestamp,
   evaluateConnection,
+  formatDurationMinutes,
   type TrainObservation,
   type Trip,
 } from '../../backend/domain/index.ts';
@@ -101,4 +102,13 @@ test('switches to timetable-only mode when live feed is unavailable', () => {
   assert.equal(result.timetableOnlyMode, true);
   assert.equal(result.leg1ObservationState, 'unavailable');
   assert.match(result.explanation, /Timetable-only mode/);
+});
+
+test('formatDurationMinutes formats >= 60m as Hrs Min and keeps < 60m in minutes', () => {
+  assert.equal(formatDurationMinutes(457, { shortUnit: false }), '7h 37m');
+  assert.equal(formatDurationMinutes(5, { shortUnit: false }), '5 min');
+  assert.equal(formatDurationMinutes(-31, { shortUnit: false }), '-31 min');
+  assert.equal(formatDurationMinutes(-125), '-2h 05m');
+  assert.equal(formatDurationMinutes(125, { signed: true }), '+2h 05m');
+  assert.equal(formatDurationMinutes(12, { signed: true }), '+12m');
 });

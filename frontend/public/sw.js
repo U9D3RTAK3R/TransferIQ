@@ -1,4 +1,4 @@
-const CACHE_NAME = 'transferiq-fog-mode-v2';
+const CACHE_NAME = 'transferiq-fog-mode-v3';
 const STATIC_ASSETS = ['/', '/index.html', '/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {
@@ -27,8 +27,9 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache Vite dev modules or HMR endpoints
+  // Never cache Vite dev modules, HMR endpoints, or live API / proxy requests
   if (
+    url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/src/') ||
     url.pathname.startsWith('/@') ||
     url.pathname.startsWith('/node_modules/')

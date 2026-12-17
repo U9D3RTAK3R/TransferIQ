@@ -26,3 +26,25 @@ export function addMinutesIso(iso: string, minutes: number): string {
 export function diffMinutes(laterIso: string, earlierIso: string): number {
   return Math.round((Date.parse(laterIso) - Date.parse(earlierIso)) / 60_000);
 }
+
+/**
+ * Format minute durations cleanly: values >= 60m display as "Xh YYm" (e.g. "7h 37m"),
+ * while sub-hour values stay in minutes (e.g. "15 min" or "15m").
+ */
+export function formatDurationMinutes(
+  totalMinutes: number,
+  options: { signed?: boolean; shortUnit?: boolean } = {}
+): string {
+  const rounded = Math.round(totalMinutes);
+  const abs = Math.abs(rounded);
+  const sign = rounded < 0 ? '-' : options.signed && rounded > 0 ? '+' : '';
+  const hours = Math.floor(abs / 60);
+  const mins = abs % 60;
+
+  if (hours === 0) {
+    const unit = options.shortUnit === false ? ' min' : 'm';
+    return `${sign}${mins}${unit}`;
+  }
+
+  return `${sign}${hours}h ${String(mins).padStart(2, '0')}m`;
+}

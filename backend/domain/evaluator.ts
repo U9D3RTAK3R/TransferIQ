@@ -14,6 +14,7 @@ import {
   DEFAULT_FRESHNESS_WINDOW_MINUTES,
   DEFAULT_STALE_MAX_MINUTES,
   diffMinutes,
+  formatDurationMinutes,
 } from './time.ts';
 
 export interface EvaluationOptions {
@@ -196,9 +197,11 @@ export function evaluateConnection(
       ? 'verified station transfer'
       : 'user-configurable transfer estimate';
 
+  const formattedSlack = formatDurationMinutes(conservativeSlackMinutes);
+  const formattedDelay = leg1Delay === 0 ? '+0m' : formatDurationMinutes(leg1Delay, { signed: true });
   const explanation = timetableOnlyMode
-    ? `Timetable-only mode (live feed unavailable). Based on schedule, conservative slack at ${trip.interchange} is ${conservativeSlackMinutes}m (transfer: ${trip.minTransferMinutes}m ${transferLabel} + ${trip.boardingCutoffMinutes}m boarding cutoff).`
-    : `Train ${trip.leg1.trainNumber} delay ${leg1Delay >= 0 ? `+${leg1Delay}` : leg1Delay}m (${leg1Fresh.effectiveState}, source: ${leg1Fresh.provenance.provider}). Predicted arrival window adds ±${predictedLeg1Arrival.uncertaintyMarginMinutes}m uncertainty; conservative slack before ${trip.leg2.trainNumber} is ${conservativeSlackMinutes}m (transfer: ${trip.minTransferMinutes}m ${transferLabel} + ${trip.boardingCutoffMinutes}m cutoff).`;
+    ? `Timetable-only mode (live feed unavailable). Based on schedule, conservative slack at ${trip.interchange} is ${formattedSlack} (transfer: ${formatDurationMinutes(trip.minTransferMinutes)} ${transferLabel} + ${trip.boardingCutoffMinutes}m boarding cutoff).`
+    : `Train ${trip.leg1.trainNumber} delay ${formattedDelay} (${leg1Fresh.effectiveState}, source: ${leg1Fresh.provenance.provider}). Predicted arrival window adds ±${predictedLeg1Arrival.uncertaintyMarginMinutes}m uncertainty; conservative slack before ${trip.leg2.trainNumber} is ${formattedSlack} (transfer: ${formatDurationMinutes(trip.minTransferMinutes)} ${transferLabel} + ${trip.boardingCutoffMinutes}m cutoff).`;
 
   return {
     tripId: trip.tripId,

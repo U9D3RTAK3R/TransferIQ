@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ADVISORY_DISCLAIMER,
   buildIstIsoTimestamp,
+  diffMinutes,
   evaluateConnection,
+  formatDurationMinutes,
   type AlertDecision,
   type CellEstimate,
   type DataState,
@@ -11,6 +13,7 @@ import {
   type TrainObservation,
   type Trip,
 } from '../../backend/domain/index.ts';
+import { type ThirdPartyAuthMode } from '../../backend/ingestion/adapters/payload-normalizer.ts';
 import { findFallbackServices } from '../../backend/connection-engine/fallback-search.ts';
 import { evaluateAlertPolicy, type PreviousAlertRecord } from '../../backend/notifications/policy.ts';
 import {
@@ -33,7 +36,20 @@ import {
   loadJourneyPackOffline,
   saveJourneyPackOffline,
 } from './offline/journey-pack-store';
-import { reconcilePendingMutation } from './api/client';
+import {
+  clearLiveApiCache,
+  clearThirdPartyConfig,
+  fetchLiveTrainObservation,
+  hasLiveFeedSource,
+  isRemoteApiConfigured,
+  loadThirdPartyConfig,
+  RateLimitError,
+  reconcilePendingMutation,
+  saveThirdPartyConfig,
+  syncTripToBackend,
+  type ThirdPartyFeedConfig,
+} from './api/client';
+import { StationCombobox } from './components/StationCombobox';
 
 function formatIstTime(iso: string): string {
   const date = new Date(Date.parse(iso) + 330 * 60_000);
@@ -77,6 +93,58 @@ function clampInt(raw: string, min: number, max: number, fallback: number): numb
   return Math.min(max, Math.max(min, parsed));
 }
 
+function getTodayIstDateString(): string {
+  return new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+}
+
+const MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+function parseYyyyMmDd(dateStr: string): { year: number; month: number; day: number } {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) {
+    const [ty, tm, td] = getTodayIstDateString().split('-').map(Number);
+    return { year: ty, month: tm - 1, day: td };
+  }
+  return { year: y, month: m - 1, day: d };
+}
+
+function formatYyyyMmDd(year: number, monthIndex: number, day: number): string {
+  return `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function formatDisplayDate(dateStr: string, todayStr: string): string {
+  const { year, month, day } = parseYyyyMmDd(dateStr);
+  const shortMonth = MONTH_NAMES[month]?.slice(0, 3) ?? '';
+  const readable = `${String(day).padStart(2, '0')} ${shortMonth} ${year}`;
+  return dateStr === todayStr ? `Today (${readable})` : readable;
+}
+
+function buildCalendarGrid(year: number, monthIndex: number): Array<{ dateStr: string; day: number } | null> {
+  const firstWeekday = new Date(Date.UTC(year, monthIndex, 1)).getUTCDay();
+  const daysInMonth = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
+  const cells: Array<{ dateStr: string; day: number } | null> = [];
+  for (let i = 0; i < firstWeekday; i += 1) {
+    cells.push(null);
+  }
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    cells.push({ dateStr: formatYyyyMmDd(year, monthIndex, day), day });
+  }
+  return cells;
+}
+
 function toGaugePct(minutes: number, minScale = -30, maxScale = 60): number {
   const clamped = Math.max(minScale, Math.min(maxScale, minutes));
   return ((clamped - minScale) / (maxScale - minScale)) * 100;
@@ -100,7 +168,14 @@ interface AlertLogEntry extends AlertDecision {
 }
 
 export function App() {
-  const [travelDate, setTravelDate] = useState('2026-12-18');
+  const todayDateStr = useMemo(() => getTodayIstDateString(), []);
+  const [travelDate, setTravelDate] = useState<string>(todayDateStr);
+  const [isCalendarOpen, setIsCalendarOpen] = useState(false);
+  const [calendarMonth, setCalendarMonth] = useState<{ year: number; month: number }>(() => {
+    const parsed = parseYyyyMmDd(getTodayIstDateString());
+    return { year: parsed.year, month: parsed.month };
+  });
+  const datePickerRef = useRef<HTMLDivElement | null>(null);
   const [origin, setOrigin] = useState('NDLS');
   const [interchange, setInterchange] = useState('CNB');
   const [destination, setDestination] = useState('LKO');
@@ -120,19 +195,35 @@ export function App() {
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [deviceSyncVersion, setDeviceSyncVersion] = useState(1);
 
+  // 3rd-party / backend live feed configuration & telemetry state
+  const [thirdPartyConfig, setThirdPartyConfig] = useState<ThirdPartyFeedConfig>(() =>
+    loadThirdPartyConfig()
+  );
+  const [draftFeedConfig, setDraftFeedConfig] = useState<ThirdPartyFeedConfig>(() =>
+    loadThirdPartyConfig()
+  );
+  const [feedMode, setFeedMode] = useState<'demo' | 'live'>(() =>
+    hasLiveFeedSource(loadThirdPartyConfig()) ? 'live' : 'demo'
+  );
+  const [liveObservationsByKey, setLiveObservationsByKey] = useState<Record<string, TrainObservation>>({});
+  const [liveClockIso, setLiveClockIso] = useState<string>(() => new Date().toISOString());
+  const [isFetchingLive, setIsFetchingLive] = useState(false);
+  const [checkingFallbackTrain, setCheckingFallbackTrain] = useState<string | null>(null);
+  const [liveFeedError, setLiveFeedError] = useState<string | null>(null);
+  const [liveRefreshTick, setLiveRefreshTick] = useState(0);
+
   // Experimental consented Journey Mode (off by default)
   const [journeyModeConsent, setJourneyModeConsent] = useState(false);
   const [cachedPack, setCachedPack] = useState<OfflineJourneyPack | null>(null);
   const [alertHistory, setAlertHistory] = useState<AlertLogEntry[]>([]);
   const [previousAlert, setPreviousAlert] = useState<PreviousAlertRecord | null>(null);
 
-  // Full DataMeet CC0 static dataset integration
-  const [useFullStaticDataset, setUseFullStaticDataset] = useState(false);
+  // Full DataMeet CC0 static dataset (enabled by default)
   const [fullCatalog, setFullCatalog] = useState<StaticCatalogSummary | null>(null);
   const [staticLeg1Schedule, setStaticLeg1Schedule] = useState<typeof DEMO_SCHEDULES[number] | null>(null);
   const [staticLeg2Schedule, setStaticLeg2Schedule] = useState<typeof DEMO_SCHEDULES[number] | null>(null);
   const [staticFallbackSchedules, setStaticFallbackSchedules] = useState<typeof DEMO_SCHEDULES>([]);
-  const [staticLoadStatus, setStaticLoadStatus] = useState('');
+  const [staticLoadStatus, setStaticLoadStatus] = useState('Loading DataMeet static catalog...');
 
   // Landing UI state management (loading, inline error/retry, pending guards, simulator drawer)
   const [isLoadingCatalog, setIsLoadingCatalog] = useState(false);
@@ -143,6 +234,38 @@ export function App() {
   const [activeScenarioKey, setActiveScenarioKey] = useState<string | null>(null);
   const [activeScenarioLabel, setActiveScenarioLabel] = useState<string>('');
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+
+  useEffect(() => {
+    if (!isCalendarOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (datePickerRef.current && !datePickerRef.current.contains(event.target as Node)) {
+        setIsCalendarOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsCalendarOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isCalendarOpen]);
+
+  const calendarCells = useMemo(
+    () => buildCalendarGrid(calendarMonth.year, calendarMonth.month),
+    [calendarMonth]
+  );
+
+  const shiftCalendarMonth = (delta: number) => {
+    setCalendarMonth((prev) => {
+      const shifted = new Date(Date.UTC(prev.year, prev.month + delta, 1));
+      return { year: shifted.getUTCFullYear(), month: shifted.getUTCMonth() };
+    });
+  };
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -178,19 +301,13 @@ export function App() {
     }
   };
 
-  const handleToggleFullStaticDataset = async (enabled: boolean) => {
-    setUseFullStaticDataset(enabled);
-    if (!enabled) {
-      setCatalogError(null);
-      return;
-    }
-    if (!fullCatalog) {
-      await loadStaticCatalogWithFeedback();
-    }
-  };
+  // Automatically load the full DataMeet CC0 static catalog on startup
+  useEffect(() => {
+    void loadStaticCatalogWithFeedback();
+  }, []);
 
   useEffect(() => {
-    if (!useFullStaticDataset || !fullCatalog) return;
+    if (!fullCatalog) return;
     let cancelled = false;
     setIsLoadingShards(true);
     setCatalogError(null);
@@ -217,56 +334,61 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [useFullStaticDataset, fullCatalog, leg1TrainNo, leg2TrainNo, interchange, destination]);
+  }, [fullCatalog, leg1TrainNo, leg2TrainNo, interchange, destination]);
+
+  const availableStations = useMemo(
+    () => (fullCatalog ? fullCatalog.stations : DEMO_STATIONS),
+    [fullCatalog]
+  );
 
   const interchangeMeta = useMemo(() => {
-    if (useFullStaticDataset && fullCatalog) {
+    if (fullCatalog) {
       const found = fullCatalog.stations.find((s) => s.code === interchange);
       if (found) return found;
     }
     return findStation(interchange);
-  }, [useFullStaticDataset, fullCatalog, interchange]);
+  }, [fullCatalog, interchange]);
 
   const leg1TrainOptions = useMemo(() => {
-    if (!useFullStaticDataset || !fullCatalog) return DEMO_SCHEDULES;
+    if (!fullCatalog) return DEMO_SCHEDULES;
     const fromSet = new Set(fullCatalog.stationTrains[origin] ?? []);
     const matching = (fullCatalog.stationTrains[interchange] ?? []).filter((t) => fromSet.has(t));
     return matching.length > 0
       ? fullCatalog.trains.filter((t) => matching.includes(t.trainNumber))
       : fullCatalog.trains.slice(0, 100);
-  }, [useFullStaticDataset, fullCatalog, origin, interchange]);
+  }, [fullCatalog, origin, interchange]);
 
   const leg2TrainOptions = useMemo(() => {
-    if (!useFullStaticDataset || !fullCatalog) return DEMO_SCHEDULES;
+    if (!fullCatalog) return DEMO_SCHEDULES;
     const fromSet = new Set(fullCatalog.stationTrains[interchange] ?? []);
     const matching = (fullCatalog.stationTrains[destination] ?? []).filter((t) => fromSet.has(t));
     return matching.length > 0
       ? fullCatalog.trains.filter((t) => matching.includes(t.trainNumber))
       : fullCatalog.trains.slice(0, 100);
-  }, [useFullStaticDataset, fullCatalog, interchange, destination]);
+  }, [fullCatalog, interchange, destination]);
 
   useEffect(() => {
-    if (!useFullStaticDataset || !fullCatalog) return;
+    if (!fullCatalog) return;
     if (leg1TrainOptions.length > 0 && !leg1TrainOptions.some((t) => t.trainNumber === leg1TrainNo)) {
       setLeg1TrainNo(leg1TrainOptions[0].trainNumber);
     }
-  }, [useFullStaticDataset, fullCatalog, leg1TrainOptions, leg1TrainNo]);
+  }, [fullCatalog, leg1TrainOptions, leg1TrainNo]);
 
   useEffect(() => {
-    if (!useFullStaticDataset || !fullCatalog) return;
+    if (!fullCatalog) return;
     if (leg2TrainOptions.length > 0 && !leg2TrainOptions.some((t) => t.trainNumber === leg2TrainNo)) {
       setLeg2TrainNo(leg2TrainOptions[0].trainNumber);
     }
-  }, [useFullStaticDataset, fullCatalog, leg2TrainOptions, leg2TrainNo]);
+  }, [fullCatalog, leg2TrainOptions, leg2TrainNo]);
 
   // Build canonical Trip object from selections
   const trip: Trip = useMemo(() => {
     const leg1Train =
-      (useFullStaticDataset && staticLeg1Schedule) ||
+      staticLeg1Schedule ||
       DEMO_SCHEDULES.find((t) => t.trainNumber === leg1TrainNo) ||
       DEMO_SCHEDULES[0];
     const leg2Train =
-      (useFullStaticDataset && staticLeg2Schedule) ||
+      staticLeg2Schedule ||
       DEMO_SCHEDULES.find((t) => t.trainNumber === leg2TrainNo) ||
       DEMO_SCHEDULES[4];
 
@@ -346,11 +468,145 @@ export function App() {
     quietHoursEnabled,
     interchangeMeta,
     deviceSyncVersion,
+    staticLeg1Schedule,
+    staticLeg2Schedule,
   ]);
 
-  const nowIso = useMemo(() => buildIstIsoTimestamp(travelDate, '10:30'), [travelDate]);
+  const nowIso = useMemo(
+    () => (feedMode === 'live' ? liveClockIso : buildIstIsoTimestamp(travelDate, '10:30')),
+    [feedMode, liveClockIso, travelDate]
+  );
 
-  const leg1Observation: TrainObservation | null = useMemo(() => {
+  // Keep live freshness clock ticking so observations naturally transition live -> stale -> unavailable
+  useEffect(() => {
+    if (feedMode !== 'live') return;
+    const timer = window.setInterval(() => {
+      setLiveClockIso(new Date().toISOString());
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [feedMode]);
+
+  // Fetch live Leg 1 + Leg 2 train observations sequentially with burst protection & 429 backoff
+  useEffect(() => {
+    if (feedMode !== 'live' || isOffline || !hasLiveFeedSource(thirdPartyConfig)) {
+      return;
+    }
+
+    let cancelled = false;
+    const controller = new AbortController();
+    let pollTimer: number | undefined;
+    let initialTimer: number | undefined;
+
+    const pauseMs = (ms: number) =>
+      new Promise<void>((resolve) => {
+        const t = window.setTimeout(resolve, ms);
+        controller.signal.addEventListener('abort', () => {
+          window.clearTimeout(t);
+          resolve();
+        }, { once: true });
+      });
+
+    const runFetch = async () => {
+      if (cancelled) return;
+      setIsFetchingLive(true);
+      setLiveFeedError(null);
+
+      const updates: Record<string, TrainObservation> = {};
+      const errors: string[] = [];
+      let hitRateLimit = false;
+
+      try {
+        try {
+          const leg1Val = await fetchLiveTrainObservation(
+            { trainNumber: leg1TrainNo, travelDate },
+            thirdPartyConfig,
+            { signal: controller.signal }
+          );
+          if (!cancelled && leg1Val) {
+            updates[`${leg1TrainNo}#${travelDate}`] = leg1Val;
+          }
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          if (err instanceof RateLimitError) hitRateLimit = true;
+          errors.push(err instanceof Error ? err.message : 'Leg 1 live fetch failed');
+        }
+
+        if (cancelled) return;
+
+        // Space Leg 2 request by 1.2s and skip it if Leg 1 already hit HTTP 429
+        if (!hitRateLimit && leg2TrainNo !== leg1TrainNo) {
+          await pauseMs(1200);
+          if (cancelled || controller.signal.aborted) return;
+
+          try {
+            const leg2Val = await fetchLiveTrainObservation(
+              { trainNumber: leg2TrainNo, travelDate },
+              thirdPartyConfig,
+              { signal: controller.signal }
+            );
+            if (!cancelled && leg2Val) {
+              updates[`${leg2TrainNo}#${travelDate}`] = leg2Val;
+            }
+          } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            if (err instanceof RateLimitError) hitRateLimit = true;
+            errors.push(err instanceof Error ? err.message : 'Leg 2 live fetch failed');
+          }
+        }
+
+        if (cancelled) return;
+
+        setLiveClockIso(new Date().toISOString());
+        if (Object.keys(updates).length > 0) {
+          setLiveObservationsByKey((prev) => ({ ...prev, ...updates }));
+        }
+        if (errors.length > 0) {
+          setLiveFeedError(errors.join(' · '));
+        }
+        if (hitRateLimit && pollTimer !== undefined) {
+          window.clearInterval(pollTimer);
+          pollTimer = undefined;
+        }
+      } finally {
+        if (!cancelled) {
+          setIsFetchingLive(false);
+        }
+      }
+    };
+
+    // Debounce initial mount/route changes so React StrictMode and catalog shards don't burst API
+    initialTimer = window.setTimeout(() => {
+      void runFetch();
+    }, 450);
+
+    const pollMs = Math.max(30, thirdPartyConfig.pollIntervalSeconds) * 1000;
+    pollTimer = window.setInterval(() => {
+      void runFetch();
+    }, pollMs);
+
+    return () => {
+      cancelled = true;
+      if (initialTimer !== undefined) window.clearTimeout(initialTimer);
+      if (pollTimer !== undefined) window.clearInterval(pollTimer);
+      controller.abort();
+    };
+  }, [
+    feedMode,
+    isOffline,
+    thirdPartyConfig,
+    leg1TrainNo,
+    leg2TrainNo,
+    travelDate,
+    liveRefreshTick,
+  ]);
+
+  // Sync updated trip preferences to AWS backend when configured
+  useEffect(() => {
+    if (feedMode !== 'live' || isOffline || !isRemoteApiConfigured()) return;
+    void syncTripToBackend(trip).catch(() => undefined);
+  }, [feedMode, isOffline, trip]);
+
+  const demoLeg1Observation: TrainObservation | null = useMemo(() => {
     if (!feedAvailable) return null;
     const obsTimeMs = Date.parse(nowIso) - observationAgeMinutes * 60_000;
     return {
@@ -370,10 +626,27 @@ export function App() {
     };
   }, [feedAvailable, nowIso, observationAgeMinutes, simulatedDelayMinutes, trip.leg1.trainNumber, travelDate]);
 
+  const liveLeg1Observation = liveObservationsByKey[`${trip.leg1.trainNumber}#${travelDate}`] ?? null;
+  const liveLeg2Observation = liveObservationsByKey[`${trip.leg2.trainNumber}#${travelDate}`] ?? null;
+
+  const leg1Observation = feedMode === 'live' ? liveLeg1Observation : demoLeg1Observation;
+  const leg2Observation = feedMode === 'live' ? liveLeg2Observation : null;
+
   const evaluation = useMemo(
-    () => evaluateConnection(trip, leg1Observation, null, { nowIso }),
-    [trip, leg1Observation, nowIso]
+    () => evaluateConnection(trip, leg1Observation, leg2Observation, { nowIso }),
+    [trip, leg1Observation, leg2Observation, nowIso]
   );
+
+  const liveObservationsForFallbacks = useMemo(() => {
+    const map = new Map<string, TrainObservation>();
+    if (feedMode !== 'live') return map;
+    for (const [key, obs] of Object.entries(liveObservationsByKey)) {
+      if (key.endsWith(`#${trip.travelDate}`)) {
+        map.set(obs.trainNumber, obs);
+      }
+    }
+    return map;
+  }, [feedMode, liveObservationsByKey, trip.travelDate]);
 
   const fallbackOptions = useMemo(
     () =>
@@ -384,15 +657,16 @@ export function App() {
         earliestDepartureIso: evaluation.predictedLeg1Arrival.latestIso,
         excludeTrainNumber: trip.leg2.trainNumber,
         schedules:
-          useFullStaticDataset && staticFallbackSchedules.length > 0
+          staticFallbackSchedules.length > 0
             ? staticFallbackSchedules
             : DEMO_SCHEDULES,
+        liveObservationsByTrain: liveObservationsForFallbacks,
       }),
     [
       trip,
       evaluation.predictedLeg1Arrival.latestIso,
-      useFullStaticDataset,
       staticFallbackSchedules,
+      liveObservationsForFallbacks,
     ]
   );
 
@@ -498,6 +772,8 @@ export function App() {
     if (!scenario) return;
     const step = scenario.timeline[stepIndex];
     if (!step) return;
+    setFeedMode('demo');
+    setLiveFeedError(null);
     setOrigin(scenario.sampleTrip.origin);
     setInterchange(scenario.sampleTrip.interchange);
     setDestination(scenario.sampleTrip.destination);
@@ -512,8 +788,84 @@ export function App() {
     setActiveScenarioLabel(`${scenario.name} — Step ${step.step}: ${step.label}`);
   };
 
+  const handleSaveThirdPartyConfig = () => {
+    const nextConfig: ThirdPartyFeedConfig = {
+      ...draftFeedConfig,
+      enabled: draftFeedConfig.endpointUrl.trim().length > 0,
+      endpointUrl: draftFeedConfig.endpointUrl.trim(),
+      apiKey: draftFeedConfig.apiKey.trim(),
+      providerName: draftFeedConfig.providerName.trim() || 'third_party_live_api',
+      rapidApiHost: draftFeedConfig.rapidApiHost.trim(),
+      trainParam: draftFeedConfig.trainParam.trim() || 'trainNumber',
+      dateParam: draftFeedConfig.dateParam.trim() || 'travelDate',
+      pollIntervalSeconds: Math.max(15, draftFeedConfig.pollIntervalSeconds || 60),
+    };
+    clearLiveApiCache();
+    saveThirdPartyConfig(nextConfig);
+    setThirdPartyConfig(nextConfig);
+    setDraftFeedConfig(nextConfig);
+    if (hasLiveFeedSource(nextConfig)) {
+      setFeedMode('live');
+      setActiveScenarioKey(null);
+      setActiveScenarioLabel('');
+      setLiveRefreshTick((t) => t + 1);
+    }
+  };
+
+  const handleManualLiveRefresh = () => {
+    clearLiveApiCache();
+    setLiveRefreshTick((t) => t + 1);
+  };
+
+  const handleCheckFallbackLive = async (trainNumber: string) => {
+    if (checkingFallbackTrain || isOffline || !hasLiveFeedSource(thirdPartyConfig)) return;
+    setCheckingFallbackTrain(trainNumber);
+    setLiveFeedError(null);
+    try {
+      const obs = await fetchLiveTrainObservation(
+        { trainNumber, travelDate },
+        thirdPartyConfig,
+        { forceRefresh: true }
+      );
+      if (obs) {
+        setLiveObservationsByKey((prev) => ({
+          ...prev,
+          [`${trainNumber}#${travelDate}`]: obs,
+        }));
+        setLiveClockIso(new Date().toISOString());
+      }
+    } catch (err) {
+      setLiveFeedError(
+        err instanceof Error ? err.message : `Failed to fetch live status for ${trainNumber}`
+      );
+    } finally {
+      setCheckingFallbackTrain(null);
+    }
+  };
+
+  const handleClearThirdPartyConfig = () => {
+    clearLiveApiCache();
+    const reset = clearThirdPartyConfig();
+    setThirdPartyConfig(reset);
+    setDraftFeedConfig(reset);
+    setLiveFeedError(null);
+    if (!hasLiveFeedSource(reset)) {
+      setFeedMode('demo');
+    } else {
+      setLiveRefreshTick((t) => t + 1);
+    }
+  };
+
   const activeEval = isOffline && cachedPack ? cachedPack.latestEvaluation : evaluation;
   const activeFallbacks = isOffline && cachedPack ? cachedPack.fallbackOptions : fallbackOptions;
+  const leg1ObservedDelay =
+    activeEval.leg1ObservationState === 'unavailable'
+      ? null
+      : diffMinutes(activeEval.predictedLeg1Arrival.expectedIso, trip.leg1.scheduledArrivalIso);
+  const leg2ObservedDelay =
+    activeEval.leg2ObservationState === 'live/verified'
+      ? diffMinutes(activeEval.leg2EffectiveDepartureIso, trip.leg2.scheduledDepartureIso)
+      : null;
   const toneClass = riskToneClass(activeEval.riskLevel);
   const isConnectionThreatened =
     activeEval.riskLevel === 'AT_RISK' || activeEval.riskLevel === 'MISSED_LIKELY';
@@ -542,14 +894,39 @@ export function App() {
             <h1>TransferIQ</h1>
             <span className="fog-stamp">FOG MODE</span>
             <span className={isOffline ? 'badge badge-warning' : 'badge state-live'}>
-              {isOffline ? 'Offline pack' : 'Telemetry ready'}
+              {isOffline
+                ? 'Offline pack'
+                : feedMode === 'live' && hasLiveFeedSource(thirdPartyConfig)
+                  ? isFetchingLive
+                    ? 'Syncing live API...'
+                    : 'Live API connected'
+                  : 'Telemetry ready'}
             </span>
           </div>
           <p>
-            Rail interchange risk board and offline journey packs ({useFullStaticDataset ? 'DataMeet static catalog' : 'demo schedule fixture'})
+            Rail interchange risk board and offline journey packs (
+            {feedMode === 'live' && hasLiveFeedSource(thirdPartyConfig)
+              ? thirdPartyConfig.endpointUrl.trim()
+                ? thirdPartyConfig.providerName
+                : 'backend live API'
+              : fullCatalog
+                ? 'DataMeet static catalog'
+                : 'loading static catalog'}
+            )
           </p>
         </div>
         <div className="controls-row">
+          {feedMode === 'live' && hasLiveFeedSource(thirdPartyConfig) && !isOffline && (
+            <button
+              type="button"
+              className="btn-toolbar"
+              disabled={isFetchingLive}
+              aria-busy={isFetchingLive}
+              onClick={handleManualLiveRefresh}
+            >
+              {isFetchingLive ? 'Refreshing...' : 'Refresh live'}
+            </button>
+          )}
           <button
             type="button"
             className="btn-toolbar"
@@ -634,6 +1011,23 @@ export function App() {
           </div>
         )}
 
+        {liveFeedError && feedMode === 'live' && !isOffline && (
+          <div className="banner banner-error" role="alert">
+            <span>
+              Live API warning ({liveFeedError}). Board fell back safely to Timetable-Only evaluation where status is unavailable.
+            </span>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={isFetchingLive}
+              aria-busy={isFetchingLive}
+              onClick={handleManualLiveRefresh}
+            >
+              {isFetchingLive ? 'Retrying...' : 'Retry live feed'}
+            </button>
+          </div>
+        )}
+
         {isSimulatorOpen && (
           <section
             id="demo-simulator-panel"
@@ -641,24 +1035,150 @@ export function App() {
             aria-labelledby="simulator-heading"
           >
             <div className="card-header-strip">
-              <h2 id="simulator-heading">Scenario Simulator &amp; Static Catalog</h2>
+              <h2 id="simulator-heading">Live Feed, Simulator &amp; Static Catalog</h2>
               <span className="badge state-unavailable">
-                {useFullStaticDataset
-                  ? staticLoadStatus || 'DataMeet CC0 catalog'
-                  : 'Seeded demo fixtures'}
+                {feedMode === 'live' && hasLiveFeedSource(thirdPartyConfig)
+                  ? `Live: ${thirdPartyConfig.endpointUrl.trim() ? thirdPartyConfig.providerName : 'Backend API'}`
+                  : staticLoadStatus || 'DataMeet CC0 catalog'}
               </span>
             </div>
 
-            <div className="controls-row">
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={useFullStaticDataset}
-                  disabled={isLoadingCatalog}
-                  onChange={(e) => void handleToggleFullStaticDataset(e.target.checked)}
-                />
-                Use full DataMeet CC0 dataset (8,967 stations, 5,208 trains)
-              </label>
+            <div className="controls-row" style={{ marginBottom: 'var(--space-3)' }}>
+              <button
+                type="button"
+                aria-pressed={feedMode === 'demo'}
+                onClick={() => {
+                  setFeedMode('demo');
+                  setLiveFeedError(null);
+                }}
+              >
+                Demo simulator mode
+              </button>
+              <button
+                type="button"
+                aria-pressed={feedMode === 'live'}
+                disabled={!hasLiveFeedSource(thirdPartyConfig)}
+                onClick={() => {
+                  setFeedMode('live');
+                  setActiveScenarioKey(null);
+                  setActiveScenarioLabel('');
+                  setLiveRefreshTick((t) => t + 1);
+                }}
+              >
+                3rd-party live API mode
+              </button>
+            </div>
+
+            <div className="field-group">
+              <div className="group-legend">3rd-Party Live Train Status API</div>
+              <div className="field-grid">
+                <label>
+                  API Endpoint URL (supports &#123;trainNumber&#125; / &#123;travelDate&#125;)
+                  <input
+                    type="url"
+                    value={draftFeedConfig.endpointUrl}
+                    onChange={(e) =>
+                      setDraftFeedConfig((prev) => ({ ...prev, endpointUrl: e.target.value }))
+                    }
+                    placeholder="https://api.example.com/v1/trains/status"
+                  />
+                </label>
+
+                <label>
+                  API Key (stored locally in browser; use backend env in production)
+                  <input
+                    type="password"
+                    value={draftFeedConfig.apiKey}
+                    onChange={(e) =>
+                      setDraftFeedConfig((prev) => ({ ...prev, apiKey: e.target.value }))
+                    }
+                    placeholder="Optional if auth mode is None"
+                  />
+                </label>
+
+                <label>
+                  Auth Header Mode
+                  <select
+                    value={draftFeedConfig.authMode}
+                    onChange={(e) =>
+                      setDraftFeedConfig((prev) => ({
+                        ...prev,
+                        authMode: e.target.value as ThirdPartyAuthMode,
+                      }))
+                    }
+                  >
+                    <option value="bearer">Authorization: Bearer &lt;key&gt;</option>
+                    <option value="x-rapidapi-key">x-rapidapi-key</option>
+                    <option value="x-api-key">x-api-key</option>
+                    <option value="query">Query parameter (?apikey=...)</option>
+                    <option value="none">None / Public or proxy URL</option>
+                  </select>
+                </label>
+
+                <label>
+                  Provider Label
+                  <input
+                    type="text"
+                    value={draftFeedConfig.providerName}
+                    onChange={(e) =>
+                      setDraftFeedConfig((prev) => ({ ...prev, providerName: e.target.value }))
+                    }
+                    placeholder="e.g. rapidapi_irctc"
+                  />
+                </label>
+
+                {draftFeedConfig.authMode === 'x-rapidapi-key' && (
+                  <label>
+                    RapidAPI Host Header
+                    <input
+                      type="text"
+                      value={draftFeedConfig.rapidApiHost}
+                      onChange={(e) =>
+                        setDraftFeedConfig((prev) => ({ ...prev, rapidApiHost: e.target.value }))
+                      }
+                      placeholder="irctc1.p.rapidapi.com"
+                    />
+                  </label>
+                )}
+
+                <label>
+                  Auto-Poll Interval (sec)
+                  <input
+                    type="number"
+                    min={15}
+                    max={600}
+                    value={draftFeedConfig.pollIntervalSeconds}
+                    onChange={(e) =>
+                      setDraftFeedConfig((prev) => ({
+                        ...prev,
+                        pollIntervalSeconds: clampInt(e.target.value, 15, 600, 60),
+                      }))
+                    }
+                  />
+                </label>
+              </div>
+              <div className="controls-row" style={{ marginTop: 'var(--space-3)' }}>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={!draftFeedConfig.endpointUrl.trim()}
+                  onClick={handleSaveThirdPartyConfig}
+                >
+                  Apply &amp; Fetch Live
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={handleClearThirdPartyConfig}
+                >
+                  Reset API Config
+                </button>
+              </div>
+              {isRemoteApiConfigured() && (
+                <p className="helper-text" style={{ marginTop: 'var(--space-2)' }}>
+                  Backend HTTP API detected via VITE_API_BASE_URL — Live API mode automatically queries /trains/status when no custom direct URL is entered.
+                </p>
+              )}
             </div>
 
             <div className="field-group">
@@ -747,6 +1267,9 @@ export function App() {
               <span className={stateBadgeClass(activeEval.leg1ObservationState)}>
                 Leg 1: {formatDataStateLabel(activeEval.leg1ObservationState)}
               </span>
+              <span className={stateBadgeClass(activeEval.leg2ObservationState)}>
+                Leg 2: {formatDataStateLabel(activeEval.leg2ObservationState)}
+              </span>
               <span className="badge state-unavailable">
                 {activeEval.transferTimeSource === 'user_configurable_estimate'
                   ? 'User estimate'
@@ -762,13 +1285,13 @@ export function App() {
               <div className={`verdict-color-block ${toneClass}`}>
                 <span className="verdict-kicker">Conservative Transfer Slack</span>
                 <div className="hero-slack-row" aria-live="polite">
-                  <span className="hero-slack-number">
-                    {activeEval.conservativeSlackMinutes} min
+                  <span className="hero-slack-number tabular-nums">
+                    {formatDurationMinutes(activeEval.conservativeSlackMinutes, { shortUnit: false })}
                   </span>
                   <span className="verdict-sub">
                     {activeEval.conservativeSlackMinutes < 0
-                      ? `Short by ${Math.abs(activeEval.conservativeSlackMinutes)}m under worst-case arrival`
-                      : `Optimistic margin up to ${activeEval.optimisticSlackMinutes}m`}
+                      ? `Short by ${formatDurationMinutes(Math.abs(activeEval.conservativeSlackMinutes))} under worst-case arrival`
+                      : `Optimistic margin up to ${formatDurationMinutes(activeEval.optimisticSlackMinutes)}`}
                   </span>
                 </div>
               </div>
@@ -805,15 +1328,17 @@ export function App() {
               <div className="rail-leg">
                 <div className="rail-leg-info tabular-nums">
                   <strong>Train {trip.leg1.trainNumber}</strong>
-                  {feedAvailable ? (
+                  {leg1ObservedDelay !== null ? (
                     <span
                       className={
-                        simulatedDelayMinutes > 0
+                        leg1ObservedDelay > 0
                           ? 'delay-tilt-tag'
                           : 'delay-tilt-tag is-ontime'
                       }
                     >
-                      {simulatedDelayMinutes > 0 ? `+${simulatedDelayMinutes}m` : 'ON TIME'}
+                      {leg1ObservedDelay > 0
+                        ? formatDurationMinutes(leg1ObservedDelay, { signed: true })
+                        : 'ON TIME'}
                     </span>
                   ) : (
                     <span className="badge state-unavailable">Schedule only</span>
@@ -844,6 +1369,11 @@ export function App() {
                   <span className="badge state-unavailable">
                     Dep {formatIstTime(activeEval.leg2EffectiveDepartureIso)}
                   </span>
+                  {leg2ObservedDelay !== null && leg2ObservedDelay > 0 && (
+                    <span className="delay-tilt-tag">
+                      {formatDurationMinutes(leg2ObservedDelay, { signed: true })}
+                    </span>
+                  )}
                 </div>
                 <span className="muted tabular-nums">Date {trip.travelDate}</span>
               </div>
@@ -864,8 +1394,13 @@ export function App() {
               <div className="margin-gauge-head">
                 <span>
                   Margin gauge: conservative{' '}
-                  <strong className="tabular-nums">{activeEval.conservativeSlackMinutes}m</strong> vs
-                  threshold <strong className="tabular-nums">{trip.alertThresholdMinutes}m</strong>
+                  <strong className="tabular-nums">
+                    {formatDurationMinutes(activeEval.conservativeSlackMinutes)}
+                  </strong>{' '}
+                  vs threshold{' '}
+                  <strong className="tabular-nums">
+                    {formatDurationMinutes(trip.alertThresholdMinutes)}
+                  </strong>
                 </span>
                 <span className="tabular-nums">
                   Scale {minScale}m to +{maxScale}m
@@ -897,7 +1432,7 @@ export function App() {
                 <div
                   className="gauge-slack-marker"
                   style={{ left: `${conservativePct}%` }}
-                  title={`Conservative slack: ${activeEval.conservativeSlackMinutes}m`}
+                  title={`Conservative slack: ${formatDurationMinutes(activeEval.conservativeSlackMinutes)}`}
                   aria-hidden="true"
                 />
               </div>
@@ -915,7 +1450,10 @@ export function App() {
               </p>
               <div className="telemetry-meta tabular-nums">
                 <span>
-                  SRC: <code>{activeEval.leg1Provenance.provider}</code> ({activeEval.leg1Provenance.providerClass})
+                  LEG 1 SRC: <code>{activeEval.leg1Provenance.provider}</code> ({activeEval.leg1Provenance.providerClass})
+                </span>
+                <span>
+                  LEG 2 SRC: <code>{activeEval.leg2Provenance.provider}</code> ({formatDataStateLabel(activeEval.leg2ObservationState)})
                 </span>
                 <span>
                   OBS:{' '}
@@ -944,7 +1482,7 @@ export function App() {
             <div className="card-header-strip">
               <h2 id="trip-builder-heading">Two-Leg Trip Builder</h2>
               <span className="badge state-unavailable tabular-nums">
-                {useFullStaticDataset && fullCatalog ? 'DataMeet CC0' : 'Demo fixtures'}
+                {fullCatalog ? `${fullCatalog.stations.length.toLocaleString()} stations` : 'Loading catalog...'}
               </span>
             </div>
 
@@ -972,99 +1510,157 @@ export function App() {
             <div className="field-group">
               <div className="group-legend">Route &amp; Date</div>
               <div className="field-grid">
-                <label>
-                  Origin
-                  {useFullStaticDataset && fullCatalog ? (
-                    <input
-                      list="datameet-stations"
-                      value={origin}
-                      aria-invalid={origin === interchange}
-                      onChange={(e) => setOrigin(e.target.value.trim().toUpperCase())}
-                      placeholder="Station code (e.g. NDLS)"
-                    />
-                  ) : (
-                    <select
-                      value={origin}
-                      aria-invalid={origin === interchange}
-                      onChange={(e) => setOrigin(e.target.value)}
-                    >
-                      {DEMO_STATIONS.map((s) => (
-                        <option key={s.code} value={s.code}>
-                          {s.code} — {s.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </label>
+                <StationCombobox
+                  id="station-origin"
+                  label="Origin"
+                  value={origin}
+                  stations={availableStations}
+                  invalid={origin === interchange}
+                  placeholder="Type code or name (e.g. NDLS)"
+                  onChange={setOrigin}
+                />
 
-                <label>
-                  Interchange
-                  {useFullStaticDataset && fullCatalog ? (
-                    <input
-                      list="datameet-stations"
-                      value={interchange}
-                      aria-invalid={origin === interchange || interchange === destination}
-                      onChange={(e) => setInterchange(e.target.value.trim().toUpperCase())}
-                      placeholder="Station code (e.g. CNB)"
-                    />
-                  ) : (
-                    <select
-                      value={interchange}
-                      aria-invalid={origin === interchange || interchange === destination}
-                      onChange={(e) => setInterchange(e.target.value)}
-                    >
-                      {DEMO_STATIONS.map((s) => (
-                        <option key={s.code} value={s.code}>
-                          {s.code} — {s.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </label>
+                <StationCombobox
+                  id="station-interchange"
+                  label="Interchange"
+                  value={interchange}
+                  stations={availableStations}
+                  invalid={origin === interchange || interchange === destination}
+                  placeholder="Type code or name (e.g. CNB)"
+                  onChange={setInterchange}
+                />
 
-                <label>
-                  Destination
-                  {useFullStaticDataset && fullCatalog ? (
-                    <input
-                      list="datameet-stations"
-                      value={destination}
-                      aria-invalid={interchange === destination}
-                      onChange={(e) => setDestination(e.target.value.trim().toUpperCase())}
-                      placeholder="Station code (e.g. LKO)"
-                    />
-                  ) : (
-                    <select
-                      value={destination}
-                      aria-invalid={interchange === destination}
-                      onChange={(e) => setDestination(e.target.value)}
-                    >
-                      {DEMO_STATIONS.map((s) => (
-                        <option key={s.code} value={s.code}>
-                          {s.code} — {s.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </label>
+                <StationCombobox
+                  id="station-destination"
+                  label="Destination"
+                  value={destination}
+                  stations={availableStations}
+                  invalid={interchange === destination}
+                  placeholder="Type code or name (e.g. LKO)"
+                  onChange={setDestination}
+                />
 
-                <label>
-                  Travel Date
-                  <input
-                    type="date"
-                    value={travelDate}
-                    onChange={(e) => setTravelDate(e.target.value)}
-                  />
-                </label>
+                <div className="date-picker-field" ref={datePickerRef}>
+                  <span className="field-label-text" id="travel-date-label">
+                    Travel Date
+                  </span>
+                  <button
+                    type="button"
+                    className="date-trigger"
+                    aria-labelledby="travel-date-label"
+                    aria-haspopup="dialog"
+                    aria-expanded={isCalendarOpen}
+                    onClick={() => {
+                      if (!isCalendarOpen) {
+                        const parsed = parseYyyyMmDd(travelDate);
+                        setCalendarMonth({ year: parsed.year, month: parsed.month });
+                      }
+                      setIsCalendarOpen((open) => !open);
+                    }}
+                  >
+                    <span className="tabular-nums">{formatDisplayDate(travelDate, todayDateStr)}</span>
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <rect x="3" y="4" width="18" height="18" rx="2" />
+                      <line x1="16" y1="2" x2="16" y2="6" />
+                      <line x1="8" y1="2" x2="8" y2="6" />
+                      <line x1="3" y1="10" x2="21" y2="10" />
+                    </svg>
+                  </button>
+
+                  {isCalendarOpen && (
+                    <div
+                      className="calendar-popover"
+                      role="dialog"
+                      aria-label="Choose travel date"
+                    >
+                      <div className="calendar-header">
+                        <button
+                          type="button"
+                          className="calendar-nav-btn"
+                          aria-label="Previous month"
+                          onClick={() => shiftCalendarMonth(-1)}
+                        >
+                          &lt;
+                        </button>
+                        <span className="calendar-month-title tabular-nums">
+                          {MONTH_NAMES[calendarMonth.month]} {calendarMonth.year}
+                        </span>
+                        <button
+                          type="button"
+                          className="calendar-nav-btn"
+                          aria-label="Next month"
+                          onClick={() => shiftCalendarMonth(1)}
+                        >
+                          &gt;
+                        </button>
+                      </div>
+
+                      <div className="calendar-weekdays" aria-hidden="true">
+                        <span>Su</span>
+                        <span>Mo</span>
+                        <span>Tu</span>
+                        <span>We</span>
+                        <span>Th</span>
+                        <span>Fr</span>
+                        <span>Sa</span>
+                      </div>
+
+                      <div className="calendar-grid">
+                        {calendarCells.map((cell, idx) =>
+                          cell === null ? (
+                            <span key={`empty-${idx}`} className="calendar-cell-empty" />
+                          ) : (
+                            <button
+                              type="button"
+                              key={cell.dateStr}
+                              className={[
+                                'calendar-day',
+                                cell.dateStr === travelDate ? 'is-selected' : '',
+                                cell.dateStr === todayDateStr ? 'is-today' : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' ')}
+                              aria-pressed={cell.dateStr === travelDate}
+                              aria-current={cell.dateStr === todayDateStr ? 'date' : undefined}
+                              onClick={() => {
+                                setTravelDate(cell.dateStr);
+                                setIsCalendarOpen(false);
+                              }}
+                            >
+                              {cell.day}
+                            </button>
+                          )
+                        )}
+                      </div>
+
+                      <div className="calendar-footer">
+                        <button
+                          type="button"
+                          className="btn-toolbar"
+                          onClick={() => {
+                            const parsed = parseYyyyMmDd(todayDateStr);
+                            setTravelDate(todayDateStr);
+                            setCalendarMonth({ year: parsed.year, month: parsed.month });
+                            setIsCalendarOpen(false);
+                          }}
+                        >
+                          Today ({todayDateStr})
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
-              {useFullStaticDataset && fullCatalog && (
-                <datalist id="datameet-stations">
-                  {fullCatalog.stations.map((s) => (
-                    <option key={s.code} value={s.code}>
-                      {s.name}
-                    </option>
-                  ))}
-                </datalist>
-              )}
             </div>
 
             <div className="field-group">
@@ -1170,21 +1766,9 @@ export function App() {
                       No later services from <strong>{trip.interchange}</strong> to{' '}
                       <strong>{trip.destination}</strong> were found in the currently loaded timetable.
                     </p>
-                    {!useFullStaticDataset ? (
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        disabled={isLoadingCatalog}
-                        aria-busy={isLoadingCatalog}
-                        onClick={() => void handleToggleFullStaticDataset(true)}
-                      >
-                        {isLoadingCatalog ? 'Loading DataMeet catalog...' : 'Search full DataMeet catalog'}
-                      </button>
-                    ) : (
-                      <p className="helper-text">
-                        Try adjusting your interchange station, travel date, or opening the Demo simulator to reduce simulated Leg 1 delay.
-                      </p>
-                    )}
+                    <p className="helper-text">
+                      Try adjusting your interchange station, travel date, or opening the Demo simulator to reduce simulated Leg 1 delay.
+                    </p>
                   </div>
                 ) : (
                   activeFallbacks.map((fb) => (
@@ -1236,6 +1820,22 @@ export function App() {
 
                       <div className="ticket-foot">
                         <span className="helper-text">{fb.provenanceNote}</span>
+                        {feedMode === 'live' &&
+                          !isOffline &&
+                          hasLiveFeedSource(thirdPartyConfig) &&
+                          !fb.liveStatusAvailable && (
+                            <button
+                              type="button"
+                              className="btn-toolbar"
+                              disabled={checkingFallbackTrain !== null}
+                              aria-busy={checkingFallbackTrain === fb.trainNumber}
+                              onClick={() => void handleCheckFallbackLive(fb.trainNumber)}
+                            >
+                              {checkingFallbackTrain === fb.trainNumber
+                                ? 'Checking...'
+                                : 'Check live'}
+                            </button>
+                          )}
                       </div>
                     </article>
                   ))
