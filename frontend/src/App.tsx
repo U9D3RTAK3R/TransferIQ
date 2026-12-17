@@ -7,6 +7,7 @@ import {
   type CellEstimate,
   type DataState,
   type OfflineJourneyPack,
+  type RiskLevel,
   type TrainObservation,
   type Trip,
 } from '../../backend/domain/index.ts';
@@ -48,7 +49,53 @@ function stateBadgeClass(state: DataState): string {
   return 'badge state-unavailable';
 }
 
+function formatRiskLabel(level: RiskLevel): string {
+  if (level === 'SAFE') return 'On track';
+  if (level === 'AT_RISK') return 'Tight connection';
+  if (level === 'MISSED_LIKELY') return 'Likely missed';
+  return 'Schedule only';
+}
+
+function riskToneClass(level: RiskLevel): string {
+  if (level === 'SAFE') return 'is-safe';
+  if (level === 'MISSED_LIKELY') return 'is-danger';
+  if (level === 'TIMETABLE_ONLY') return 'is-info';
+  return 'is-warn';
+}
+
+function formatDataStateLabel(state: DataState): string {
+  if (state === 'live/verified') return 'Live verified';
+  if (state === 'delayed/stale') return 'Delayed / stale';
+  if (state === 'predicted') return 'Estimated';
+  return 'Unavailable';
+}
+
+function clampInt(raw: string, min: number, max: number, fallback: number): number {
+  if (raw.trim() === '') return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
+
+function toGaugePct(minutes: number, minScale = -30, maxScale = 60): number {
+  const clamped = Math.max(minScale, Math.min(maxScale, minutes));
+  return ((clamped - minScale) / (maxScale - minScale)) * 100;
+}
+
+type ThemeMode = 'dark' | 'light';
+
+function getInitialTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem('transferiq:theme');
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'light';
+}
+
 interface AlertLogEntry extends AlertDecision {
+  id: string;
   timestampIso: string;
 }
 
@@ -87,35 +134,86 @@ export function App() {
   const [staticFallbackSchedules, setStaticFallbackSchedules] = useState<typeof DEMO_SCHEDULES>([]);
   const [staticLoadStatus, setStaticLoadStatus] = useState('');
 
+  // Landing UI state management (loading, inline error/retry, pending guards, simulator drawer)
+  const [isLoadingCatalog, setIsLoadingCatalog] = useState(false);
+  const [isLoadingShards, setIsLoadingShards] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [isEvaluatingAlert, setIsEvaluatingAlert] = useState(false);
+  const [isSimulatorOpen, setIsSimulatorOpen] = useState(false);
+  const [activeScenarioKey, setActiveScenarioKey] = useState<string | null>(null);
+  const [activeScenarioLabel, setActiveScenarioLabel] = useState<string>('');
+  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'light' ? '#f6f1e7' : '#12151c');
+    }
+    try {
+      localStorage.setItem('transferiq:theme', theme);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [theme]);
+
+  const loadStaticCatalogWithFeedback = async () => {
+    if (isLoadingCatalog) return;
+    setIsLoadingCatalog(true);
+    setCatalogError(null);
+    setStaticLoadStatus('Loading DataMeet static timetable catalog...');
+    try {
+      const loaded = await loadDataMeetCatalog();
+      setFullCatalog(loaded);
+      setStaticLoadStatus(
+        `Loaded ${loaded.stations.length.toLocaleString()} stations and ${loaded.trains.length.toLocaleString()} trains (DataMeet CC0)`
+      );
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Unable to load the static timetable catalog.';
+      setCatalogError(message);
+      setStaticLoadStatus('Static catalog unavailable');
+    } finally {
+      setIsLoadingCatalog(false);
+    }
+  };
+
   const handleToggleFullStaticDataset = async (enabled: boolean) => {
     setUseFullStaticDataset(enabled);
-    if (enabled && !fullCatalog) {
-      setStaticLoadStatus('Loading DataMeet CC0 catalog...');
-      try {
-        const loaded = await loadDataMeetCatalog();
-        setFullCatalog(loaded);
-        setStaticLoadStatus(
-          `Loaded ${loaded.stations.length.toLocaleString()} stations · ${loaded.trains.length.toLocaleString()} trains (DataMeet CC0)`
-        );
-      } catch {
-        setStaticLoadStatus('Failed to load static catalog.');
-      }
+    if (!enabled) {
+      setCatalogError(null);
+      return;
+    }
+    if (!fullCatalog) {
+      await loadStaticCatalogWithFeedback();
     }
   };
 
   useEffect(() => {
     if (!useFullStaticDataset || !fullCatalog) return;
     let cancelled = false;
+    setIsLoadingShards(true);
+    setCatalogError(null);
     Promise.all([
       fetchScheduleShard(leg1TrainNo),
       fetchScheduleShard(leg2TrainNo),
       fetchCorridorSchedules(fullCatalog, interchange, destination),
-    ]).then(([s1, s2, fallbacks]) => {
-      if (cancelled) return;
-      setStaticLeg1Schedule(s1);
-      setStaticLeg2Schedule(s2);
-      setStaticFallbackSchedules(fallbacks);
-    });
+    ])
+      .then(([s1, s2, fallbacks]) => {
+        if (cancelled) return;
+        setStaticLeg1Schedule(s1);
+        setStaticLeg2Schedule(s2);
+        setStaticFallbackSchedules(fallbacks);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setCatalogError(
+          error instanceof Error ? error.message : 'Failed to load train schedule shards.'
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingShards(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -354,20 +452,27 @@ export function App() {
   }, [isOffline, trip, interchangeMeta, evaluation, fallbackOptions]);
 
   const handleEvaluateAlert = () => {
-    const decision = evaluateAlertPolicy(
-      trip,
-      evaluation,
-      fallbackOptions,
-      previousAlert,
-      { nowIso }
-    );
-    setAlertHistory((prev) => [{ ...decision, timestampIso: nowIso }, ...prev.slice(0, 7)]);
-    if (decision.shouldNotify) {
-      setPreviousAlert({
-        lastSentAtIso: nowIso,
-        lastRiskLevel: evaluation.riskLevel,
-        lastConservativeSlackMinutes: evaluation.conservativeSlackMinutes,
-      });
+    if (isEvaluatingAlert) return;
+    setIsEvaluatingAlert(true);
+    try {
+      const decision = evaluateAlertPolicy(
+        trip,
+        evaluation,
+        fallbackOptions,
+        previousAlert,
+        { nowIso }
+      );
+      const entryId = `${nowIso}-${Date.now()}-${alertHistory.length}`;
+      setAlertHistory((prev) => [{ ...decision, id: entryId, timestampIso: nowIso }, ...prev.slice(0, 7)]);
+      if (decision.shouldNotify) {
+        setPreviousAlert({
+          lastSentAtIso: nowIso,
+          lastRiskLevel: evaluation.riskLevel,
+          lastConservativeSlackMinutes: evaluation.conservativeSlackMinutes,
+        });
+      }
+    } finally {
+      setIsEvaluatingAlert(false);
     }
   };
 
@@ -403,361 +508,821 @@ export function App() {
     setSimulatedDelayMinutes(step.leg1DelayMinutes);
     setObservationAgeMinutes(step.offsetMinutesFromObservation);
     setFeedAvailable(step.feedAvailable);
+    setActiveScenarioKey(`${scenarioId}:${step.step}`);
+    setActiveScenarioLabel(`${scenario.name} — Step ${step.step}: ${step.label}`);
   };
 
   const activeEval = isOffline && cachedPack ? cachedPack.latestEvaluation : evaluation;
   const activeFallbacks = isOffline && cachedPack ? cachedPack.fallbackOptions : fallbackOptions;
+  const toneClass = riskToneClass(activeEval.riskLevel);
+  const isConnectionThreatened =
+    activeEval.riskLevel === 'AT_RISK' || activeEval.riskLevel === 'MISSED_LIKELY';
+
+  const hasRouteConflict =
+    origin === interchange || interchange === destination || leg1TrainNo === leg2TrainNo;
+
+  // Segmented gauge geometry over [-30m .. +60m]
+  const minScale = -30;
+  const maxScale = 60;
+  const zeroPct = toGaugePct(0, minScale, maxScale);
+  const thresholdPct = toGaugePct(trip.alertThresholdMinutes, minScale, maxScale);
+  const conservativePct = toGaugePct(activeEval.conservativeSlackMinutes, minScale, maxScale);
+  const optimisticPct = toGaugePct(activeEval.optimisticSlackMinutes, minScale, maxScale);
+  const bandLeft = Math.min(conservativePct, optimisticPct);
+  const bandWidth = Math.max(2, Math.abs(optimisticPct - conservativePct));
+
+  const canSelectFallbackInList = (trainNumber: string) =>
+    leg2TrainOptions.some((t) => t.trainNumber === trainNumber);
 
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <h1>TransferIQ · Fog Mode</h1>
+          <div className="brand-row">
+            <h1>TransferIQ</h1>
+            <span className="fog-stamp">FOG MODE</span>
+            <span className={isOffline ? 'badge badge-warning' : 'badge state-live'}>
+              {isOffline ? 'Offline pack' : 'Telemetry ready'}
+            </span>
+          </div>
           <p>
-            Resilient train-connection risk alerts &amp; offline journey packs (Demo Adapter Mode)
+            Rail interchange risk board and offline journey packs ({useFullStaticDataset ? 'DataMeet static catalog' : 'demo schedule fixture'})
           </p>
         </div>
         <div className="controls-row">
-          <button onClick={() => setIsOffline((v) => !v)}>
-            {isOffline ? 'Simulate Reconnect (Online)' : 'Simulate Tunnel / Offline'}
+          <button
+            type="button"
+            className="btn-toolbar"
+            aria-pressed={theme === 'light'}
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          >
+            {theme === 'dark' ? (
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2" />
+                <path d="M12 20v2" />
+                <path d="m4.93 4.93 1.41 1.41" />
+                <path d="m17.66 17.66 1.41 1.41" />
+                <path d="M2 12h2" />
+                <path d="M20 12h2" />
+                <path d="m6.34 17.66-1.41 1.41" />
+                <path d="m19.07 4.93-1.41 1.41" />
+              </svg>
+            ) : (
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+              </svg>
+            )}
+            <span>{theme === 'dark' ? 'Light theme' : 'Dark theme'}</span>
           </button>
-          <button className="primary" onClick={handleEvaluateAlert}>
-            Run Alert Policy Check
+          <button
+            type="button"
+            className="btn-toolbar"
+            aria-pressed={isOffline}
+            onClick={() => setIsOffline((v) => !v)}
+          >
+            {isOffline ? 'Switch to online' : 'Simulate offline'}
+          </button>
+          <button
+            type="button"
+            className="btn-toolbar"
+            aria-expanded={isSimulatorOpen}
+            aria-controls="demo-simulator-panel"
+            onClick={() => setIsSimulatorOpen((v) => !v)}
+          >
+            {isSimulatorOpen ? 'Hide simulator' : 'Demo simulator'}
+          </button>
+          <button
+            type="button"
+            className="btn-toolbar"
+            disabled={isEvaluatingAlert}
+            aria-busy={isEvaluatingAlert}
+            onClick={handleEvaluateAlert}
+          >
+            {isEvaluatingAlert ? 'Checking policy...' : 'Check alert policy'}
           </button>
         </div>
       </header>
 
-      {isOffline && (
-        <div className="banner offline">
-          <strong>Offline Mode Active:</strong> Displaying cached Offline Trip Pack (generated{' '}
-          {cachedPack ? new Date(cachedPack.generatedAt).toLocaleTimeString() : 'locally'},
-          timetable {DEMO_TIMETABLE_VERSION}). Pending preference edits queued for sync:{' '}
-          <strong>{pendingSyncCount}</strong>.
-        </div>
-      )}
-
-      <div className="banner advisory">{ADVISORY_DISCLAIMER}</div>
-
-      <section className="card" style={{ marginBottom: 16 }}>
-        <h2>
-          Scenario Replay Simulator &amp; Static Timetable Catalog
-          <span className="muted">
-            {useFullStaticDataset
-              ? staticLoadStatus || 'DataMeet CC0 Full Dataset'
-              : 'Demo seeded fixtures'}
-          </span>
-        </h2>
-        <div className="controls-row" style={{ marginBottom: 10 }}>
-          <label style={{ flexDirection: 'row', alignItems: 'center', gap: 6, color: 'var(--text)' }}>
-            <input
-              type="checkbox"
-              checked={useFullStaticDataset}
-              onChange={(e) => void handleToggleFullStaticDataset(e.target.checked)}
-            />
-            Use Full DataMeet CC0 Static Dataset (8,967 stations · 5,208 trains)
-          </label>
-        </div>
-        <div className="controls-row">
-          {DEMO_SCENARIOS[0].timeline.map((s, idx) => (
-            <button key={s.step} onClick={() => applyScenarioStep(DEMO_SCENARIOS[0].id, idx)}>
-              Fog Step {s.step}: +{s.leg1DelayMinutes}m
-            </button>
-          ))}
-          {DEMO_SCENARIOS[1].timeline.map((s, idx) => (
-            <button key={`out-${s.step}`} onClick={() => applyScenarioStep(DEMO_SCENARIOS[1].id, idx)}>
-              Outage Step {s.step}: {s.feedAvailable ? `${s.offsetMinutesFromObservation}m old` : 'Offline Feed'}
-            </button>
-          ))}
-        </div>
-      </section>
-
-      <div className="grid">
-        {/* 1. Two-Leg Trip Builder */}
-        <section className="card">
-          <h2>Two-Leg Trip Builder</h2>
-          <div className="field-grid">
-            <label>
-              Origin
-              {useFullStaticDataset && fullCatalog ? (
-                <input
-                  list="datameet-stations"
-                  value={origin}
-                  onChange={(e) => setOrigin(e.target.value.toUpperCase())}
-                  placeholder="Station code (e.g. NDLS)"
-                />
-              ) : (
-                <select value={origin} onChange={(e) => setOrigin(e.target.value)}>
-                  {DEMO_STATIONS.map((s) => (
-                    <option key={s.code} value={s.code}>
-                      {s.code} — {s.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </label>
-            <label>
-              Interchange
-              {useFullStaticDataset && fullCatalog ? (
-                <input
-                  list="datameet-stations"
-                  value={interchange}
-                  onChange={(e) => setInterchange(e.target.value.toUpperCase())}
-                  placeholder="Station code (e.g. CNB)"
-                />
-              ) : (
-                <select value={interchange} onChange={(e) => setInterchange(e.target.value)}>
-                  {DEMO_STATIONS.map((s) => (
-                    <option key={s.code} value={s.code}>
-                      {s.code} — {s.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </label>
-            <label>
-              Destination
-              {useFullStaticDataset && fullCatalog ? (
-                <input
-                  list="datameet-stations"
-                  value={destination}
-                  onChange={(e) => setDestination(e.target.value.toUpperCase())}
-                  placeholder="Station code (e.g. LKO)"
-                />
-              ) : (
-                <select value={destination} onChange={(e) => setDestination(e.target.value)}>
-                  {DEMO_STATIONS.map((s) => (
-                    <option key={s.code} value={s.code}>
-                      {s.code} — {s.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </label>
-            {useFullStaticDataset && fullCatalog && (
-              <datalist id="datameet-stations">
-                {fullCatalog.stations.map((s) => (
-                  <option key={s.code} value={s.code}>
-                    {s.name}
-                  </option>
-                ))}
-              </datalist>
-            )}
-            <label>
-              Travel Date
-              <input
-                type="date"
-                value={travelDate}
-                onChange={(e) => setTravelDate(e.target.value)}
-              />
-            </label>
-            <label>
-              Leg 1 Train
-              <select value={leg1TrainNo} onChange={(e) => setLeg1TrainNo(e.target.value)}>
-                {leg1TrainOptions.map((t) => (
-                  <option key={t.trainNumber} value={t.trainNumber}>
-                    {t.trainNumber} — {t.trainName}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Leg 2 Train
-              <select value={leg2TrainNo} onChange={(e) => setLeg2TrainNo(e.target.value)}>
-                {leg2TrainOptions.map((t) => (
-                  <option key={t.trainNumber} value={t.trainNumber}>
-                    {t.trainNumber} — {t.trainName}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Min Transfer (min) [{trip.transferTimeSource === 'user_configurable_estimate' ? 'User Estimate' : 'Verified'}]
-              <input
-                type="number"
-                min={5}
-                max={90}
-                value={minTransferMinutes}
-                onChange={(e) => void handleTransferMinutesChange(Number(e.target.value))}
-              />
-            </label>
-            <label>
-              Alert Threshold Slack (min)
-              <input
-                type="number"
-                min={0}
-                max={60}
-                value={alertThresholdMinutes}
-                onChange={(e) => setAlertThresholdMinutes(Number(e.target.value))}
-              />
-            </label>
-            <label>
-              Simulated Leg 1 Delay (min)
-              <input
-                type="number"
-                min={0}
-                max={240}
-                value={simulatedDelayMinutes}
-                onChange={(e) => setSimulatedDelayMinutes(Number(e.target.value))}
-              />
-            </label>
-            <label>
-              Observation Age (min)
-              <input
-                type="number"
-                min={0}
-                max={120}
-                value={observationAgeMinutes}
-                onChange={(e) => setObservationAgeMinutes(Number(e.target.value))}
-              />
-            </label>
-          </div>
-          <div style={{ marginTop: 10, display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-            <label style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <input
-                type="checkbox"
-                checked={feedAvailable}
-                onChange={(e) => setFeedAvailable(e.target.checked)}
-              />
-              Live/Demo Feed Available
-            </label>
-            <label style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <input
-                type="checkbox"
-                checked={quietHoursEnabled}
-                onChange={(e) => setQuietHoursEnabled(e.target.checked)}
-              />
-              Quiet Hours (23:00–06:00)
-            </label>
-          </div>
-        </section>
-
-        {/* 2. Connection Risk Panel */}
-        <section className="card">
-          <h2>
-            Connection Risk Panel
-            <span className={`badge badge-${activeEval.riskLevel}`}>{activeEval.riskLevel}</span>
-          </h2>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
-            <span className={stateBadgeClass(activeEval.leg1ObservationState)}>
-              Leg 1: {activeEval.leg1ObservationState}
-            </span>
-            <span className="badge state-unavailable">
-              Transfer: {activeEval.transferTimeSource === 'user_configurable_estimate' ? 'User-Configurable Estimate' : 'Verified'}
-            </span>
-          </div>
-
-          <div className="metric-row">
-            <div className="metric-box">
-              <div className="label">Conservative Slack</div>
-              <div className="value">{activeEval.conservativeSlackMinutes} min</div>
+      <main className="main-stack">
+        {isOffline && (
+          <div className="banner offline" role="status" aria-live="polite">
+            <div>
+              <strong>Offline mode active.</strong> Showing cached trip pack (saved{' '}
+              <span className="tabular-nums">
+                {cachedPack ? new Date(cachedPack.generatedAt).toLocaleTimeString() : 'locally'}
+              </span>
+              , timetable {DEMO_TIMETABLE_VERSION}). Pending edits queued:{' '}
+              <strong className="tabular-nums">{pendingSyncCount}</strong>.
             </div>
-            <div className="metric-box">
-              <div className="label">Predicted Arrival Window</div>
-              <div className="value" style={{ fontSize: '0.9rem' }}>
-                {formatIstTime(activeEval.predictedLeg1Arrival.earliestIso)} –{' '}
-                {formatIstTime(activeEval.predictedLeg1Arrival.latestIso)}
+          </div>
+        )}
+
+        {catalogError && (
+          <div className="banner banner-error" role="alert">
+            <span>{catalogError}</span>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={isLoadingCatalog}
+              aria-busy={isLoadingCatalog}
+              onClick={() => void loadStaticCatalogWithFeedback()}
+            >
+              {isLoadingCatalog ? 'Retrying...' : 'Retry load'}
+            </button>
+          </div>
+        )}
+
+        {isSimulatorOpen && (
+          <section
+            id="demo-simulator-panel"
+            className="card simulator-panel"
+            aria-labelledby="simulator-heading"
+          >
+            <div className="card-header-strip">
+              <h2 id="simulator-heading">Scenario Simulator &amp; Static Catalog</h2>
+              <span className="badge state-unavailable">
+                {useFullStaticDataset
+                  ? staticLoadStatus || 'DataMeet CC0 catalog'
+                  : 'Seeded demo fixtures'}
+              </span>
+            </div>
+
+            <div className="controls-row">
+              <label className="checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={useFullStaticDataset}
+                  disabled={isLoadingCatalog}
+                  onChange={(e) => void handleToggleFullStaticDataset(e.target.checked)}
+                />
+                Use full DataMeet CC0 dataset (8,967 stations, 5,208 trains)
+              </label>
+            </div>
+
+            <div className="field-group">
+              <div className="group-legend">Replay Scenarios</div>
+              <div className="controls-row">
+                {DEMO_SCENARIOS[0].timeline.map((s, idx) => {
+                  const key = `${DEMO_SCENARIOS[0].id}:${s.step}`;
+                  return (
+                    <button
+                      type="button"
+                      key={key}
+                      aria-pressed={activeScenarioKey === key}
+                      onClick={() => applyScenarioStep(DEMO_SCENARIOS[0].id, idx)}
+                    >
+                      Fog step {s.step} (+{s.leg1DelayMinutes}m)
+                    </button>
+                  );
+                })}
+                {DEMO_SCENARIOS[1].timeline.map((s, idx) => {
+                  const key = `${DEMO_SCENARIOS[1].id}:${s.step}`;
+                  return (
+                    <button
+                      type="button"
+                      key={key}
+                      aria-pressed={activeScenarioKey === key}
+                      onClick={() => applyScenarioStep(DEMO_SCENARIOS[1].id, idx)}
+                    >
+                      Outage step {s.step} ({s.feedAvailable ? `${s.offsetMinutesFromObservation}m old` : 'no feed'})
+                    </button>
+                  );
+                })}
               </div>
+              {activeScenarioLabel && (
+                <p className="simulator-caption">{activeScenarioLabel}</p>
+              )}
             </div>
-            <div className="metric-box">
-              <div className="label">Leg 2 Departure</div>
-              <div className="value">{formatIstTime(activeEval.leg2EffectiveDepartureIso)}</div>
+
+            <div className="field-group">
+              <div className="group-legend">Live Feed Injection Overrides</div>
+              <div className="field-grid">
+                <label>
+                  Simulated Leg 1 Delay (min)
+                  <input
+                    type="number"
+                    min={0}
+                    max={240}
+                    value={simulatedDelayMinutes}
+                    onChange={(e) =>
+                      setSimulatedDelayMinutes(clampInt(e.target.value, 0, 240, simulatedDelayMinutes))
+                    }
+                  />
+                </label>
+                <label>
+                  Observation Age (min)
+                  <input
+                    type="number"
+                    min={0}
+                    max={120}
+                    value={observationAgeMinutes}
+                    onChange={(e) =>
+                      setObservationAgeMinutes(clampInt(e.target.value, 0, 120, observationAgeMinutes))
+                    }
+                  />
+                </label>
+              </div>
+              <label className="checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={feedAvailable}
+                  onChange={(e) => setFeedAvailable(e.target.checked)}
+                />
+                Live or demo feed available
+              </label>
+            </div>
+          </section>
+        )}
+
+        {/* Hero Boarding-Pass Verdict Ticket */}
+        <section className={`card card-hero ${toneClass}`} aria-labelledby="risk-panel-heading">
+          <div className="ticket-top-strip">
+            <h2 id="risk-panel-heading">Connection Verdict</h2>
+            <div className="controls-row">
+              <span className={`badge badge-${activeEval.riskLevel}`}>
+                {formatRiskLabel(activeEval.riskLevel)} ({activeEval.riskLevel})
+              </span>
+              <span className={stateBadgeClass(activeEval.leg1ObservationState)}>
+                Leg 1: {formatDataStateLabel(activeEval.leg1ObservationState)}
+              </span>
+              <span className="badge state-unavailable">
+                {activeEval.transferTimeSource === 'user_configurable_estimate'
+                  ? 'User estimate'
+                  : 'Verified transfer'}
+              </span>
             </div>
           </div>
 
-          <p className="muted" style={{ margin: '8px 0' }}>
-            {activeEval.explanation}
-          </p>
+          <div className="ticket-perforation" aria-hidden="true" />
 
-          <div className="provenance-box">
-            <strong>Data Provenance:</strong> Provider <code>{activeEval.leg1Provenance.provider}</code> (
-            {activeEval.leg1Provenance.providerClass}) · Observed:{' '}
-            {activeEval.leg1Provenance.observationTime
-              ? formatIstTime(activeEval.leg1Provenance.observationTime)
-              : 'N/A'}{' '}
-            · Retrieved: {formatIstTime(activeEval.leg1Provenance.retrievalTime)} · Confidence:{' '}
-            {Math.round(activeEval.leg1Provenance.confidenceScore * 100)}%
-          </div>
-        </section>
-
-        {/* 3. Fallback Service Suggestions */}
-        <section className="card">
-          <h2>
-            Fallback Services from {trip.interchange}
-            <span className="muted">{activeFallbacks.length} found</span>
-          </h2>
-          {activeFallbacks.length === 0 ? (
-            <p className="muted">
-              No later services from {trip.interchange} to {trip.destination} found in cached timetable.
-            </p>
-          ) : (
-            activeFallbacks.map((fb) => (
-              <div key={fb.trainNumber} className="list-item">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong>
-                    {fb.trainNumber} · {fb.trainName}
-                  </strong>
-                  <span className={stateBadgeClass(fb.dataState)}>
-                    {fb.liveStatusAvailable ? 'Live Status' : 'Timetable Only'}
+          <div className="ticket-hero-body">
+            <div className="hero-top-grid">
+              <div className={`verdict-color-block ${toneClass}`}>
+                <span className="verdict-kicker">Conservative Transfer Slack</span>
+                <div className="hero-slack-row" aria-live="polite">
+                  <span className="hero-slack-number">
+                    {activeEval.conservativeSlackMinutes} min
+                  </span>
+                  <span className="verdict-sub">
+                    {activeEval.conservativeSlackMinutes < 0
+                      ? `Short by ${Math.abs(activeEval.conservativeSlackMinutes)}m under worst-case arrival`
+                      : `Optimistic margin up to ${activeEval.optimisticSlackMinutes}m`}
                   </span>
                 </div>
-                <div className="muted" style={{ marginTop: 4 }}>
-                  Departs {fb.departureStation} {formatIstTime(fb.scheduledDepartureIso)} (PF{' '}
-                  {fb.platform ?? 'TBD'}) → Arrives {fb.arrivalStation}{' '}
-                  {formatIstTime(fb.scheduledArrivalIso)}
+              </div>
+
+              <div className="hero-timing-pills">
+                <div className="metric-box">
+                  <div className="label">Predicted Leg 1 Arrival</div>
+                  <div className="value tabular-nums">
+                    {formatIstTime(activeEval.predictedLeg1Arrival.earliestIso)} –{' '}
+                    {formatIstTime(activeEval.predictedLeg1Arrival.latestIso)}
+                  </div>
                 </div>
-                <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
-                  {fb.provenanceNote}
+                <div className="metric-box">
+                  <div className="label">Leg 2 Departure</div>
+                  <div className="value tabular-nums">
+                    {formatIstTime(activeEval.leg2EffectiveDepartureIso)}
+                  </div>
                 </div>
               </div>
-            ))
-          )}
+            </div>
+
+            {/* Connected Rail Schematic */}
+            <div className="rail-schematic" aria-label="Two-leg rail connection schematic">
+              <div className="rail-node">
+                <div className="rail-node-head">
+                  <span className="rail-dot" aria-hidden="true" />
+                  <span className="rail-station-code">{trip.origin}</span>
+                </div>
+                <span className="rail-node-meta tabular-nums">
+                  Dep {formatIstTime(trip.leg1.scheduledDepartureIso)}
+                </span>
+              </div>
+
+              <div className="rail-leg">
+                <div className="rail-leg-info tabular-nums">
+                  <strong>Train {trip.leg1.trainNumber}</strong>
+                  {feedAvailable ? (
+                    <span
+                      className={
+                        simulatedDelayMinutes > 0
+                          ? 'delay-tilt-tag'
+                          : 'delay-tilt-tag is-ontime'
+                      }
+                    >
+                      {simulatedDelayMinutes > 0 ? `+${simulatedDelayMinutes}m` : 'ON TIME'}
+                    </span>
+                  ) : (
+                    <span className="badge state-unavailable">Schedule only</span>
+                  )}
+                </div>
+                <span className="muted tabular-nums">
+                  Est. arr {formatIstTime(activeEval.predictedLeg1Arrival.earliestIso)} –{' '}
+                  {formatIstTime(activeEval.predictedLeg1Arrival.latestIso)}
+                </span>
+              </div>
+
+              <div className="rail-node">
+                <div className="rail-node-head">
+                  <span className="rail-dot is-hub" aria-hidden="true" />
+                  <span className="rail-station-code">{trip.interchange}</span>
+                </div>
+                <span className="rail-node-meta tabular-nums">
+                  {activeEval.minimumTransferMinutes}m walk + {activeEval.boardingCutoffMinutes}m cutoff
+                  {trip.leg1.platform || trip.leg2.platform
+                    ? ` (PF ${trip.leg1.platform ?? 'TBD'} to PF ${trip.leg2.platform ?? 'TBD'})`
+                    : ''}
+                </span>
+              </div>
+
+              <div className="rail-leg is-dashed">
+                <div className="rail-leg-info tabular-nums">
+                  <strong>Train {trip.leg2.trainNumber}</strong>
+                  <span className="badge state-unavailable">
+                    Dep {formatIstTime(activeEval.leg2EffectiveDepartureIso)}
+                  </span>
+                </div>
+                <span className="muted tabular-nums">Date {trip.travelDate}</span>
+              </div>
+
+              <div className="rail-node">
+                <div className="rail-node-head">
+                  <span className="rail-dot" aria-hidden="true" />
+                  <span className="rail-station-code">{trip.destination}</span>
+                </div>
+                <span className="rail-node-meta tabular-nums">
+                  Arr {formatIstTime(trip.leg2.scheduledArrivalIso)}
+                </span>
+              </div>
+            </div>
+
+            {/* Chunky Segmented Margin Gauge */}
+            <div className="margin-gauge" aria-live="polite">
+              <div className="margin-gauge-head">
+                <span>
+                  Margin gauge: conservative{' '}
+                  <strong className="tabular-nums">{activeEval.conservativeSlackMinutes}m</strong> vs
+                  threshold <strong className="tabular-nums">{trip.alertThresholdMinutes}m</strong>
+                </span>
+                <span className="tabular-nums">
+                  Scale {minScale}m to +{maxScale}m
+                </span>
+              </div>
+              <div className="gauge-track-wrap">
+                <div className="gauge-zones" aria-hidden="true">
+                  <div className="gauge-zone-missed" style={{ width: `${zeroPct}%` }} />
+                  <div
+                    className="gauge-zone-risk"
+                    style={{ width: `${Math.max(0, thresholdPct - zeroPct)}%` }}
+                  />
+                  <div
+                    className="gauge-zone-safe"
+                    style={{ width: `${Math.max(0, 100 - thresholdPct)}%` }}
+                  />
+                </div>
+                <div
+                  className="gauge-uncertainty-band"
+                  style={{ left: `${bandLeft}%`, width: `${bandWidth}%` }}
+                  aria-hidden="true"
+                />
+                <div
+                  className="gauge-threshold-pin"
+                  style={{ left: `${thresholdPct}%` }}
+                  title={`Alert threshold: ${trip.alertThresholdMinutes}m`}
+                  aria-hidden="true"
+                />
+                <div
+                  className="gauge-slack-marker"
+                  style={{ left: `${conservativePct}%` }}
+                  title={`Conservative slack: ${activeEval.conservativeSlackMinutes}m`}
+                  aria-hidden="true"
+                />
+              </div>
+              <div className="gauge-scale-labels tabular-nums">
+                <span>Missed (&lt; 0m)</span>
+                <span>At Risk (0–{trip.alertThresholdMinutes}m)</span>
+                <span>Safe (&gt; {trip.alertThresholdMinutes}m)</span>
+              </div>
+            </div>
+
+            {/* Compact Monospace Metadata Footer */}
+            <div className="telemetry-footer">
+              <p className="telemetry-explanation" aria-live="polite">
+                {activeEval.explanation}
+              </p>
+              <div className="telemetry-meta tabular-nums">
+                <span>
+                  SRC: <code>{activeEval.leg1Provenance.provider}</code> ({activeEval.leg1Provenance.providerClass})
+                </span>
+                <span>
+                  OBS:{' '}
+                  {activeEval.leg1Provenance.observationTime
+                    ? formatIstTime(activeEval.leg1Provenance.observationTime)
+                    : 'N/A'}
+                </span>
+                <span>FETCH: {formatIstTime(activeEval.leg1Provenance.retrievalTime)}</span>
+                <span>CONF: {Math.round(activeEval.leg1Provenance.confidenceScore * 100)}%</span>
+              </div>
+            </div>
+          </div>
         </section>
 
-        {/* 4. Alert Policy Log & Experimental Journey Mode */}
-        <section className="card">
-          <h2>Alert Policy &amp; Optional Journey Mode</h2>
-          <div className="list-item">
-            <label style={{ flexDirection: 'row', alignItems: 'center', gap: 8, color: 'var(--text)' }}>
-              <input
-                type="checkbox"
-                checked={journeyModeConsent}
-                onChange={(e) => setJourneyModeConsent(e.target.checked)}
-              />
-              Enable Experimental Journey Mode (Explicit Consent Required)
-            </label>
-            {experimentalCellEstimate ? (
-              <div style={{ marginTop: 8 }}>
-                <span className="badge state-predicted">Experimental Local Estimate</span>
-                <p className="muted" style={{ margin: '6px 0 0' }}>
-                  Estimated segment: <strong>{experimentalCellEstimate.estimatedStationCode}</strong> (
-                  {experimentalCellEstimate.towerCount} cell towers). {experimentalCellEstimate.disclaimer}
+        <div className="banner advisory">
+          <span>
+            <span className="caution-tag">Advisory</span>
+            {ADVISORY_DISCLAIMER}
+          </span>
+        </div>
+
+        {/* Balanced 2-Column Cockpit Workspace */}
+        <div className="workspace-grid">
+          {/* Left Column: Two-Leg Trip Builder */}
+          <section className="card" aria-labelledby="trip-builder-heading">
+            <div className="card-header-strip">
+              <h2 id="trip-builder-heading">Two-Leg Trip Builder</h2>
+              <span className="badge state-unavailable tabular-nums">
+                {useFullStaticDataset && fullCatalog ? 'DataMeet CC0' : 'Demo fixtures'}
+              </span>
+            </div>
+
+            {isLoadingCatalog || isLoadingShards ? (
+              <div className="skeleton-card" aria-busy="true" aria-live="polite">
+                <div className="skeleton skeleton-line short" />
+                <div className="skeleton skeleton-line" />
+                <div className="skeleton skeleton-line" />
+                <p className="helper-text">
+                  {isLoadingCatalog
+                    ? 'Loading 8,967 stations and 5,208 train records...'
+                    : 'Loading corridor schedule shards...'}
                 </p>
               </div>
-            ) : (
-              <p className="muted" style={{ margin: '6px 0 0' }}>
-                Off by default. No location or cellular identifiers are sampled unless explicitly enabled.
-              </p>
-            )}
-          </div>
+            ) : null}
 
-          <h3 style={{ fontSize: '0.92rem', margin: '12px 0 8px' }}>Alert Evaluation History</h3>
-          {alertHistory.length === 0 ? (
-            <p className="muted">Click &ldquo;Run Alert Policy Check&rdquo; above to test SNS alert &amp; deduplication rules.</p>
-          ) : (
-            alertHistory.map((a, idx) => (
-              <div key={idx} className="list-item">
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <strong>{a.shouldNotify ? `SENT · ${a.alertType}` : 'SUPPRESSED'}</strong>
-                  <span className="muted">{formatIstTime(a.timestampIso)}</span>
-                </div>
-                <div className="muted" style={{ marginTop: 4 }}>
-                  {a.shouldNotify ? a.body : a.suppressedReason}
-                </div>
+            {hasRouteConflict && (
+              <div className="banner banner-warning" role="status" style={{ marginBottom: 'var(--space-3)' }}>
+                <span>
+                  Origin, interchange, destination, and both train numbers should be distinct for a valid two-leg transfer.
+                </span>
               </div>
-            ))
-          )}
-        </section>
-      </div>
+            )}
+
+            <div className="field-group">
+              <div className="group-legend">Route &amp; Date</div>
+              <div className="field-grid">
+                <label>
+                  Origin
+                  {useFullStaticDataset && fullCatalog ? (
+                    <input
+                      list="datameet-stations"
+                      value={origin}
+                      aria-invalid={origin === interchange}
+                      onChange={(e) => setOrigin(e.target.value.trim().toUpperCase())}
+                      placeholder="Station code (e.g. NDLS)"
+                    />
+                  ) : (
+                    <select
+                      value={origin}
+                      aria-invalid={origin === interchange}
+                      onChange={(e) => setOrigin(e.target.value)}
+                    >
+                      {DEMO_STATIONS.map((s) => (
+                        <option key={s.code} value={s.code}>
+                          {s.code} — {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </label>
+
+                <label>
+                  Interchange
+                  {useFullStaticDataset && fullCatalog ? (
+                    <input
+                      list="datameet-stations"
+                      value={interchange}
+                      aria-invalid={origin === interchange || interchange === destination}
+                      onChange={(e) => setInterchange(e.target.value.trim().toUpperCase())}
+                      placeholder="Station code (e.g. CNB)"
+                    />
+                  ) : (
+                    <select
+                      value={interchange}
+                      aria-invalid={origin === interchange || interchange === destination}
+                      onChange={(e) => setInterchange(e.target.value)}
+                    >
+                      {DEMO_STATIONS.map((s) => (
+                        <option key={s.code} value={s.code}>
+                          {s.code} — {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </label>
+
+                <label>
+                  Destination
+                  {useFullStaticDataset && fullCatalog ? (
+                    <input
+                      list="datameet-stations"
+                      value={destination}
+                      aria-invalid={interchange === destination}
+                      onChange={(e) => setDestination(e.target.value.trim().toUpperCase())}
+                      placeholder="Station code (e.g. LKO)"
+                    />
+                  ) : (
+                    <select
+                      value={destination}
+                      aria-invalid={interchange === destination}
+                      onChange={(e) => setDestination(e.target.value)}
+                    >
+                      {DEMO_STATIONS.map((s) => (
+                        <option key={s.code} value={s.code}>
+                          {s.code} — {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </label>
+
+                <label>
+                  Travel Date
+                  <input
+                    type="date"
+                    value={travelDate}
+                    onChange={(e) => setTravelDate(e.target.value)}
+                  />
+                </label>
+              </div>
+              {useFullStaticDataset && fullCatalog && (
+                <datalist id="datameet-stations">
+                  {fullCatalog.stations.map((s) => (
+                    <option key={s.code} value={s.code}>
+                      {s.name}
+                    </option>
+                  ))}
+                </datalist>
+              )}
+            </div>
+
+            <div className="field-group">
+              <div className="group-legend">Selected Trains</div>
+              <div className="field-grid">
+                <label>
+                  Leg 1 Train
+                  <select
+                    value={leg1TrainNo}
+                    disabled={isLoadingShards}
+                    aria-invalid={leg1TrainNo === leg2TrainNo}
+                    onChange={(e) => setLeg1TrainNo(e.target.value)}
+                  >
+                    {leg1TrainOptions.map((t) => (
+                      <option key={t.trainNumber} value={t.trainNumber}>
+                        {t.trainNumber} — {t.trainName}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  Leg 2 Train
+                  <select
+                    value={leg2TrainNo}
+                    disabled={isLoadingShards}
+                    aria-invalid={leg1TrainNo === leg2TrainNo}
+                    onChange={(e) => setLeg2TrainNo(e.target.value)}
+                  >
+                    {leg2TrainOptions.map((t) => (
+                      <option key={t.trainNumber} value={t.trainNumber}>
+                        {t.trainNumber} — {t.trainName}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div className="field-group">
+              <div className="group-legend">Transfer Allowance &amp; Alert Rules</div>
+              <div className="field-grid">
+                <label>
+                  Min Transfer (min) [{trip.transferTimeSource === 'user_configurable_estimate' ? 'User Estimate' : 'Verified'}]
+                  <input
+                    type="number"
+                    min={5}
+                    max={90}
+                    value={minTransferMinutes}
+                    onChange={(e) =>
+                      void handleTransferMinutesChange(
+                        clampInt(e.target.value, 5, 90, minTransferMinutes)
+                      )
+                    }
+                  />
+                </label>
+
+                <label>
+                  Alert Threshold Slack (min)
+                  <input
+                    type="number"
+                    min={0}
+                    max={60}
+                    value={alertThresholdMinutes}
+                    onChange={(e) =>
+                      setAlertThresholdMinutes(
+                        clampInt(e.target.value, 0, 60, alertThresholdMinutes)
+                      )
+                    }
+                  />
+                </label>
+              </div>
+              <label className="checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={quietHoursEnabled}
+                  onChange={(e) => setQuietHoursEnabled(e.target.checked)}
+                />
+                Quiet hours (23:00–06:00 IST, critical missed-connection override enabled)
+              </label>
+            </div>
+          </section>
+
+          {/* Right Column: Boarding-Ticket Fallbacks + Alert History & Journey Mode */}
+          <div className="column-stack">
+            <section className="card" aria-labelledby="fallbacks-heading">
+              <div className="card-header-strip">
+                <h2 id="fallbacks-heading">Fallback Services from {trip.interchange}</h2>
+                <span className="badge state-unavailable tabular-nums">
+                  {activeFallbacks.length} options
+                </span>
+              </div>
+
+              {isLoadingShards ? (
+                <div className="skeleton-card" aria-busy="true">
+                  <div className="skeleton skeleton-line short" />
+                  <div className="skeleton skeleton-line" />
+                </div>
+              ) : activeFallbacks.length === 0 ? (
+                <div className="empty-state">
+                  <p>
+                    No later services from <strong>{trip.interchange}</strong> to{' '}
+                    <strong>{trip.destination}</strong> were found in the currently loaded timetable.
+                  </p>
+                  {!useFullStaticDataset ? (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={isLoadingCatalog}
+                      aria-busy={isLoadingCatalog}
+                      onClick={() => void handleToggleFullStaticDataset(true)}
+                    >
+                      {isLoadingCatalog ? 'Loading DataMeet catalog...' : 'Search full DataMeet catalog'}
+                    </button>
+                  ) : (
+                    <p className="helper-text">
+                      Try adjusting your interchange station, travel date, or opening the Demo simulator to reduce simulated Leg 1 delay.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                activeFallbacks.map((fb) => (
+                  <article key={fb.trainNumber} className="ticket-card">
+                    <div className="ticket-head">
+                      <div className="ticket-train-title">
+                        <span className="mono">{fb.trainNumber}</span>
+                        <span>{fb.trainName}</span>
+                      </div>
+                      <span className={stateBadgeClass(fb.dataState)}>
+                        {fb.liveStatusAvailable ? 'Live status' : 'Timetable only'}
+                      </span>
+                    </div>
+
+                    <div className="ticket-body">
+                      <div className="ticket-times">
+                        <div className="ticket-time-col">
+                          <span className="ticket-time-main tabular-nums">
+                            {formatIstTime(fb.scheduledDepartureIso)}
+                          </span>
+                          <span className="ticket-station-sub">{fb.departureStation}</span>
+                        </div>
+                        <span className="ticket-arrow" aria-hidden="true">
+                          ---
+                        </span>
+                        <div className="ticket-time-col">
+                          <span className="ticket-time-main tabular-nums">
+                            {formatIstTime(fb.scheduledArrivalIso)}
+                          </span>
+                          <span className="ticket-station-sub">{fb.arrivalStation}</span>
+                        </div>
+                      </div>
+
+                      <div className="controls-row">
+                        <span className="platform-chip tabular-nums">
+                          PF {fb.platform ?? 'TBD'}
+                        </span>
+                        {canSelectFallbackInList(fb.trainNumber) && (
+                          <button
+                            type="button"
+                            className={isConnectionThreatened ? 'btn-primary' : 'btn-secondary'}
+                            onClick={() => setLeg2TrainNo(fb.trainNumber)}
+                          >
+                            Use as Leg 2
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="ticket-foot">
+                      <span className="helper-text">{fb.provenanceNote}</span>
+                    </div>
+                  </article>
+                ))
+              )}
+            </section>
+
+            <section className="card" aria-labelledby="alerts-journey-heading">
+              <div className="card-header-strip">
+                <h2 id="alerts-journey-heading">Alert Policy &amp; Journey Mode</h2>
+                {alertHistory.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => {
+                      setAlertHistory([]);
+                      setPreviousAlert(null);
+                    }}
+                  >
+                    Clear history
+                  </button>
+                )}
+              </div>
+
+              <div className="list-item">
+                <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={journeyModeConsent}
+                    onChange={(e) => setJourneyModeConsent(e.target.checked)}
+                  />
+                  Enable experimental Journey Mode (explicit consent required)
+                </label>
+                {experimentalCellEstimate ? (
+                  <div style={{ marginTop: 'var(--space-2)' }}>
+                    <span className="badge state-predicted">Experimental local estimate</span>
+                    <p className="muted" style={{ marginTop: 'var(--space-1)' }}>
+                      Estimated segment:{' '}
+                      <strong className="mono">{experimentalCellEstimate.estimatedStationCode}</strong> (
+                      <span className="tabular-nums">{experimentalCellEstimate.towerCount}</span> cell towers).{' '}
+                      {experimentalCellEstimate.disclaimer}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="helper-text">
+                    Off by default. No location or cellular identifiers are sampled unless explicitly enabled.
+                  </p>
+                )}
+              </div>
+
+              <h3 className="section-subtitle" style={{ marginTop: 'var(--space-4)' }}>
+                Alert Evaluation History
+              </h3>
+              <div aria-live="polite">
+                {alertHistory.length === 0 ? (
+                  <div className="empty-state">
+                    <p>
+                      No policy evaluations yet. Run a check to verify threshold, cooldown deduplication, and quiet-hours behavior.
+                    </p>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={isEvaluatingAlert}
+                      aria-busy={isEvaluatingAlert}
+                      onClick={handleEvaluateAlert}
+                    >
+                      {isEvaluatingAlert ? 'Checking policy...' : 'Check alert policy'}
+                    </button>
+                  </div>
+                ) : (
+                  alertHistory.map((a) => (
+                    <div key={a.id} className="list-item">
+                      <div className="list-item-head">
+                        <span className={a.shouldNotify ? 'badge badge-warning' : 'badge state-unavailable'}>
+                          {a.shouldNotify ? `Sent: ${a.alertType}` : 'Suppressed'}
+                        </span>
+                        <span className="muted tabular-nums">{formatIstTime(a.timestampIso)}</span>
+                      </div>
+                      <p className="muted" style={{ marginTop: 'var(--space-2)' }}>
+                        {a.shouldNotify ? a.body : a.suppressedReason}
+                      </p>
+                    </div>
+                  ))
+                )}
+              </div>
+            </section>
+          </div>
+        </div>
+      </main>
     </div>
   );
 }
