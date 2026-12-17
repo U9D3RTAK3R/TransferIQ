@@ -1148,9 +1148,9 @@ export function App() {
             </div>
           </section>
 
-          {/* Right Column: Boarding-Ticket Fallbacks + Alert History & Journey Mode */}
-          <div className="column-stack">
-            <section className="card" aria-labelledby="fallbacks-heading">
+          {/* Right Column: Equal-Height Scrollable Boarding-Ticket Fallbacks */}
+          <div className="fallback-column">
+            <section className="card fallback-card" aria-labelledby="fallbacks-heading">
               <div className="card-header-strip">
                 <h2 id="fallbacks-heading">Fallback Services from {trip.interchange}</h2>
                 <span className="badge state-unavailable tabular-nums">
@@ -1158,170 +1158,174 @@ export function App() {
                 </span>
               </div>
 
-              {isLoadingShards ? (
-                <div className="skeleton-card" aria-busy="true">
-                  <div className="skeleton skeleton-line short" />
-                  <div className="skeleton skeleton-line" />
-                </div>
-              ) : activeFallbacks.length === 0 ? (
-                <div className="empty-state">
-                  <p>
-                    No later services from <strong>{trip.interchange}</strong> to{' '}
-                    <strong>{trip.destination}</strong> were found in the currently loaded timetable.
-                  </p>
-                  {!useFullStaticDataset ? (
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      disabled={isLoadingCatalog}
-                      aria-busy={isLoadingCatalog}
-                      onClick={() => void handleToggleFullStaticDataset(true)}
-                    >
-                      {isLoadingCatalog ? 'Loading DataMeet catalog...' : 'Search full DataMeet catalog'}
-                    </button>
-                  ) : (
-                    <p className="helper-text">
-                      Try adjusting your interchange station, travel date, or opening the Demo simulator to reduce simulated Leg 1 delay.
-                    </p>
-                  )}
-                </div>
-              ) : (
-                activeFallbacks.map((fb) => (
-                  <article key={fb.trainNumber} className="ticket-card">
-                    <div className="ticket-head">
-                      <div className="ticket-train-title">
-                        <span className="mono">{fb.trainNumber}</span>
-                        <span>{fb.trainName}</span>
-                      </div>
-                      <span className={stateBadgeClass(fb.dataState)}>
-                        {fb.liveStatusAvailable ? 'Live status' : 'Timetable only'}
-                      </span>
-                    </div>
-
-                    <div className="ticket-body">
-                      <div className="ticket-times">
-                        <div className="ticket-time-col">
-                          <span className="ticket-time-main tabular-nums">
-                            {formatIstTime(fb.scheduledDepartureIso)}
-                          </span>
-                          <span className="ticket-station-sub">{fb.departureStation}</span>
-                        </div>
-                        <span className="ticket-arrow" aria-hidden="true">
-                          ---
-                        </span>
-                        <div className="ticket-time-col">
-                          <span className="ticket-time-main tabular-nums">
-                            {formatIstTime(fb.scheduledArrivalIso)}
-                          </span>
-                          <span className="ticket-station-sub">{fb.arrivalStation}</span>
-                        </div>
-                      </div>
-
-                      <div className="controls-row">
-                        <span className="platform-chip tabular-nums">
-                          PF {fb.platform ?? 'TBD'}
-                        </span>
-                        {canSelectFallbackInList(fb.trainNumber) && (
-                          <button
-                            type="button"
-                            className={isConnectionThreatened ? 'btn-primary' : 'btn-secondary'}
-                            onClick={() => setLeg2TrainNo(fb.trainNumber)}
-                          >
-                            Use as Leg 2
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="ticket-foot">
-                      <span className="helper-text">{fb.provenanceNote}</span>
-                    </div>
-                  </article>
-                ))
-              )}
-            </section>
-
-            <section className="card" aria-labelledby="alerts-journey-heading">
-              <div className="card-header-strip">
-                <h2 id="alerts-journey-heading">Alert Policy &amp; Journey Mode</h2>
-                {alertHistory.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    onClick={() => {
-                      setAlertHistory([]);
-                      setPreviousAlert(null);
-                    }}
-                  >
-                    Clear history
-                  </button>
-                )}
-              </div>
-
-              <div className="list-item">
-                <label className="checkbox-label">
-                  <input
-                    type="checkbox"
-                    checked={journeyModeConsent}
-                    onChange={(e) => setJourneyModeConsent(e.target.checked)}
-                  />
-                  Enable experimental Journey Mode (explicit consent required)
-                </label>
-                {experimentalCellEstimate ? (
-                  <div style={{ marginTop: 'var(--space-2)' }}>
-                    <span className="badge state-predicted">Experimental local estimate</span>
-                    <p className="muted" style={{ marginTop: 'var(--space-1)' }}>
-                      Estimated segment:{' '}
-                      <strong className="mono">{experimentalCellEstimate.estimatedStationCode}</strong> (
-                      <span className="tabular-nums">{experimentalCellEstimate.towerCount}</span> cell towers).{' '}
-                      {experimentalCellEstimate.disclaimer}
-                    </p>
+              <div className="fallback-scroll-area">
+                {isLoadingShards ? (
+                  <div className="skeleton-card" aria-busy="true">
+                    <div className="skeleton skeleton-line short" />
+                    <div className="skeleton skeleton-line" />
                   </div>
-                ) : (
-                  <p className="helper-text">
-                    Off by default. No location or cellular identifiers are sampled unless explicitly enabled.
-                  </p>
-                )}
-              </div>
-
-              <h3 className="section-subtitle" style={{ marginTop: 'var(--space-4)' }}>
-                Alert Evaluation History
-              </h3>
-              <div aria-live="polite">
-                {alertHistory.length === 0 ? (
+                ) : activeFallbacks.length === 0 ? (
                   <div className="empty-state">
                     <p>
-                      No policy evaluations yet. Run a check to verify threshold, cooldown deduplication, and quiet-hours behavior.
+                      No later services from <strong>{trip.interchange}</strong> to{' '}
+                      <strong>{trip.destination}</strong> were found in the currently loaded timetable.
                     </p>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      disabled={isEvaluatingAlert}
-                      aria-busy={isEvaluatingAlert}
-                      onClick={handleEvaluateAlert}
-                    >
-                      {isEvaluatingAlert ? 'Checking policy...' : 'Check alert policy'}
-                    </button>
+                    {!useFullStaticDataset ? (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={isLoadingCatalog}
+                        aria-busy={isLoadingCatalog}
+                        onClick={() => void handleToggleFullStaticDataset(true)}
+                      >
+                        {isLoadingCatalog ? 'Loading DataMeet catalog...' : 'Search full DataMeet catalog'}
+                      </button>
+                    ) : (
+                      <p className="helper-text">
+                        Try adjusting your interchange station, travel date, or opening the Demo simulator to reduce simulated Leg 1 delay.
+                      </p>
+                    )}
                   </div>
                 ) : (
-                  alertHistory.map((a) => (
-                    <div key={a.id} className="list-item">
-                      <div className="list-item-head">
-                        <span className={a.shouldNotify ? 'badge badge-warning' : 'badge state-unavailable'}>
-                          {a.shouldNotify ? `Sent: ${a.alertType}` : 'Suppressed'}
+                  activeFallbacks.map((fb) => (
+                    <article key={fb.trainNumber} className="ticket-card">
+                      <div className="ticket-head">
+                        <div className="ticket-train-title">
+                          <span className="mono">{fb.trainNumber}</span>
+                          <span>{fb.trainName}</span>
+                        </div>
+                        <span className={stateBadgeClass(fb.dataState)}>
+                          {fb.liveStatusAvailable ? 'Live status' : 'Timetable only'}
                         </span>
-                        <span className="muted tabular-nums">{formatIstTime(a.timestampIso)}</span>
                       </div>
-                      <p className="muted" style={{ marginTop: 'var(--space-2)' }}>
-                        {a.shouldNotify ? a.body : a.suppressedReason}
-                      </p>
-                    </div>
+
+                      <div className="ticket-body">
+                        <div className="ticket-times">
+                          <div className="ticket-time-col">
+                            <span className="ticket-time-main tabular-nums">
+                              {formatIstTime(fb.scheduledDepartureIso)}
+                            </span>
+                            <span className="ticket-station-sub">{fb.departureStation}</span>
+                          </div>
+                          <span className="ticket-arrow" aria-hidden="true">
+                            ---
+                          </span>
+                          <div className="ticket-time-col">
+                            <span className="ticket-time-main tabular-nums">
+                              {formatIstTime(fb.scheduledArrivalIso)}
+                            </span>
+                            <span className="ticket-station-sub">{fb.arrivalStation}</span>
+                          </div>
+                        </div>
+
+                        <div className="controls-row">
+                          <span className="platform-chip tabular-nums">
+                            PF {fb.platform ?? 'TBD'}
+                          </span>
+                          {canSelectFallbackInList(fb.trainNumber) && (
+                            <button
+                              type="button"
+                              className={isConnectionThreatened ? 'btn-primary' : 'btn-secondary'}
+                              onClick={() => setLeg2TrainNo(fb.trainNumber)}
+                            >
+                              Use as Leg 2
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="ticket-foot">
+                        <span className="helper-text">{fb.provenanceNote}</span>
+                      </div>
+                    </article>
                   ))
                 )}
               </div>
             </section>
           </div>
         </div>
+
+        <section className="card alerts-card" aria-labelledby="alerts-journey-heading">
+          <div className="card-header-strip">
+            <h2 id="alerts-journey-heading">Alert Policy &amp; Journey Mode</h2>
+            {alertHistory.length > 0 && (
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => {
+                  setAlertHistory([]);
+                  setPreviousAlert(null);
+                }}
+              >
+                Clear history
+              </button>
+            )}
+          </div>
+
+          <div className="alerts-scroll-area">
+            <div className="list-item">
+              <label className="checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={journeyModeConsent}
+                  onChange={(e) => setJourneyModeConsent(e.target.checked)}
+                />
+                Enable experimental Journey Mode (explicit consent required)
+              </label>
+              {experimentalCellEstimate ? (
+                <div style={{ marginTop: 'var(--space-2)' }}>
+                  <span className="badge state-predicted">Experimental local estimate</span>
+                  <p className="muted" style={{ marginTop: 'var(--space-1)' }}>
+                    Estimated segment:{' '}
+                    <strong className="mono">{experimentalCellEstimate.estimatedStationCode}</strong> (
+                    <span className="tabular-nums">{experimentalCellEstimate.towerCount}</span> cell towers).{' '}
+                    {experimentalCellEstimate.disclaimer}
+                  </p>
+                </div>
+              ) : (
+                <p className="helper-text">
+                  Off by default. No location or cellular identifiers are sampled unless explicitly enabled.
+                </p>
+              )}
+            </div>
+
+            <h3 className="section-subtitle" style={{ marginTop: 'var(--space-4)' }}>
+              Alert Evaluation History
+            </h3>
+            <div aria-live="polite">
+              {alertHistory.length === 0 ? (
+                <div className="empty-state">
+                  <p>
+                    No policy evaluations yet. Run a check to verify threshold, cooldown deduplication, and quiet-hours behavior.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={isEvaluatingAlert}
+                    aria-busy={isEvaluatingAlert}
+                    onClick={handleEvaluateAlert}
+                  >
+                    {isEvaluatingAlert ? 'Checking policy...' : 'Check alert policy'}
+                  </button>
+                </div>
+              ) : (
+                alertHistory.map((a) => (
+                  <div key={a.id} className="list-item">
+                    <div className="list-item-head">
+                      <span className={a.shouldNotify ? 'badge badge-warning' : 'badge state-unavailable'}>
+                        {a.shouldNotify ? `Sent: ${a.alertType}` : 'Suppressed'}
+                      </span>
+                      <span className="muted tabular-nums">{formatIstTime(a.timestampIso)}</span>
+                    </div>
+                    <p className="muted" style={{ marginTop: 'var(--space-2)' }}>
+                      {a.shouldNotify ? a.body : a.suppressedReason}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </section>
       </main>
     </div>
   );
