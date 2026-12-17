@@ -1,0 +1,97 @@
+{
+  "version": "demo-2026.12.1",
+  "effectiveDate": "2026-12-01",
+  "sourceNote": "Seeded hackathon station metadata. Stations without verified platform layout data are marked user_configurable_estimate.",
+  "stations": [
+    {
+      "code": "NDLS",
+      "name": "New Delhi",
+      "platforms": 16,
+      "defaultMinTransferMinutes": 25,
+      "transferTimeSource": "user_configurable_estimate",
+      "accessibilityBufferMinutes": 10,
+      "boardingCutoffMinutes": 5,
+      "notes": "Large multi-concourse interchange; user should adjust based on platform distance and mobility."
+    },
+    {
+      "code": "CNB",
+      "name": "Kanpur Central",
+      "platforms": 10,
+      "defaultMinTransferMinutes": 20,
+      "transferTimeSource": "user_configurable_estimate",
+      "accessibilityBufferMinutes": 8,
+      "boardingCutoffMinutes": 5,
+      "notes": "Major North-Central fog-corridor interchange; foot-overbridge transfer estimate."
+    },
+    {
+      "code": "PRYJ",
+      "name": "Prayagraj Junction",
+      "platforms": 10,
+      "defaultMinTransferMinutes": 20,
+      "transferTimeSource": "user_configurable_estimate",
+      "accessibilityBufferMinutes": 8,
+      "boardingCutoffMinutes": 5,
+      "notes": "Interchange for eastern corridors; transfer time is a user-configurable estimate."
+    },
+    {
+      "code": "LKO",
+      "name": "Lucknow Charbagh NR",
+      "platforms": 9,
+      "defaultMinTransferMinutes": 18,
+      "transferTimeSource": "user_configurable_estimate",
+      "accessibilityBufferMinutes": 7,
+      "boardingCutoffMinutes": 5,
+      "notes": "Destination / interchange hub."
+    },
+    {
+      "code": "BSB",
+      "name": "Varanasi Junction",
+      "platforms": 9,
+      "defaultMinTransferMinutes": 18,
+      "transferTimeSource": "user_configurable_estimate",
+      "accessibilityBufferMinutes": 7,
+      "boardingCutoffMinutes": 5,
+      "notes": "Destination / eastern UP interchange."
+    },
+    {
+      "code": "MGS",
+      "name": "Pt. DD Upadhyaya Junction",
+      "platforms": 8,
+      "defaultMinTransferMinutes": 15,
+      "transferTimeSource": "user_configurable_estimate",
+      "accessibilityBufferMinutes": 7,
+      "boardingCutoffMinutes": 5,
+      "notes": "High-throughput trunk interchange."
+    },
+    {
+      "code": "SBC",
+      "name": "KSR Bengaluru",
+      "platforms": 10,
+      "defaultMinTransferMinutes": 20,
+      "transferTimeSource": "user_configurable_estimate",
+      "accessibilityBufferMinutes": 8,
+      "boardingCutoffMinutes": 5,
+      "notes": "Southern corridor origin."
+    },
+    {
+      "code": "MAS",
+      "name": "MGR Chennai Central",
+      "platforms": 12,
+      "defaultMinTransferMinutes": 22,
+      "transferTimeSource": "user_configurable_estimate",
+      "accessibilityBufferMinutes": 10,
+      "boardingCutoffMinutes": 5,
+      "notes": "Major southern interchange; user-configurable estimate."
+    },
+    {
+      "code": "BZA",
+      "name": "Vijayawada Junction",
+      "platforms": 10,
+      "defaultMinTransferMinutes": 18,
+      "transferTimeSource": "user_configurable_estimate",
+      "accessibilityBufferMinutes": 8,
+      "boardingCutoffMinutes": 5,
+      "notes": "Coastal corridor destination."
+    }
+  ]
+}

@@ -1,0 +1,102 @@
+{
+  "version": "demo-2026.12.1",
+  "effectiveDate": "2026-12-01",
+  "provider": "demo_timetable_fixture",
+  "trains": [
+    {
+      "trainNumber": "12004",
+      "trainName": "New Delhi - Lucknow Swarna Shatabdi (Demo)",
+      "stops": [
+        { "stationCode": "NDLS", "scheduledArrival": null, "scheduledDeparture": "06:10", "dayOffset": 0, "platform": "1" },
+        { "stationCode": "CNB", "scheduledArrival": "11:20", "scheduledDeparture": "11:25", "dayOffset": 0, "platform": "4" },
+        { "stationCode": "LKO", "scheduledArrival": "12:55", "scheduledDeparture": null, "dayOffset": 0, "platform": "2" }
+      ]
+    },
+    {
+      "trainNumber": "12302",
+      "trainName": "New Delhi - Howrah Rajdhani Express (Demo)",
+      "stops": [
+        { "stationCode": "NDLS", "scheduledArrival": null, "scheduledDeparture": "16:50", "dayOffset": 0, "platform": "3" },
+        { "stationCode": "CNB", "scheduledArrival": "21:35", "scheduledDeparture": "21:40", "dayOffset": 0, "platform": "2" },
+        { "stationCode": "PRYJ", "scheduledArrival": "23:45", "scheduledDeparture": "23:48", "dayOffset": 0, "platform": "1" },
+        { "stationCode": "MGS", "scheduledArrival": "01:40", "scheduledDeparture": "01:50", "dayOffset": 1, "platform": "3" }
+      ]
+    },
+    {
+      "trainNumber": "22436",
+      "trainName": "New Delhi - Varanasi Vande Bharat (Demo)",
+      "stops": [
+        { "stationCode": "NDLS", "scheduledArrival": null, "scheduledDeparture": "06:00", "dayOffset": 0, "platform": "16" },
+        { "stationCode": "CNB", "scheduledArrival": "10:08", "scheduledDeparture": "10:10", "dayOffset": 0, "platform": "1" },
+        { "stationCode": "PRYJ", "scheduledArrival": "12:08", "scheduledDeparture": "12:10", "dayOffset": 0, "platform": "2" },
+        { "stationCode": "BSB", "scheduledArrival": "14:00", "scheduledDeparture": null, "dayOffset": 0, "platform": "5" }
+      ]
+    },
+    {
+      "trainNumber": "14114",
+      "trainName": "Kanpur - Prayagraj Intercity Connector (Demo)",
+      "stops": [
+        { "stationCode": "CNB", "scheduledArrival": null, "scheduledDeparture": "12:05", "dayOffset": 0, "platform": "6" },
+        { "stationCode": "PRYJ", "scheduledArrival": "15:10", "scheduledDeparture": null, "dayOffset": 0, "platform": "4" }
+      ]
+    },
+    {
+      "trainNumber": "12420",
+      "trainName": "Kanpur - Lucknow Gomti Express (Demo Fallback 1)",
+      "stops": [
+        { "stationCode": "CNB", "scheduledArrival": null, "scheduledDeparture": "12:10", "dayOffset": 0, "platform": "7" },
+        { "stationCode": "LKO", "scheduledArrival": "13:45", "scheduledDeparture": null, "dayOffset": 0, "platform": "3" }
+      ]
+    },
+    {
+      "trainNumber": "12180",
+      "trainName": "Agra - Lucknow Intercity (Demo Fallback 2)",
+      "stops": [
+        { "stationCode": "CNB", "scheduledArrival": null, "scheduledDeparture": "13:05", "dayOffset": 0, "platform": "5" },
+        { "stationCode": "LKO", "scheduledArrival": "14:35", "scheduledDeparture": null, "dayOffset": 0, "platform": "1" }
+      ]
+    },
+    {
+      "trainNumber": "15004",
+      "trainName": "Kanpur - Varanasi Chauri Chaura (Demo Fallback)",
+      "stops": [
+        { "stationCode": "CNB", "scheduledArrival": null, "scheduledDeparture": "13:45", "dayOffset": 0, "platform": "8" },
+        { "stationCode": "PRYJ", "scheduledArrival": "16:30", "scheduledDeparture": "16:40", "dayOffset": 0, "platform": "3" },
+        { "stationCode": "BSB", "scheduledArrival": "19:15", "scheduledDeparture": null, "dayOffset": 0, "platform": "6" }
+      ]
+    },
+    {
+      "trainNumber": "22416",
+      "trainName": "Kanpur - Varanasi Express (Demo Fallback)",
+      "stops": [
+        { "stationCode": "CNB", "scheduledArrival": null, "scheduledDeparture": "11:45", "dayOffset": 0, "platform": "2" },
+        { "stationCode": "PRYJ", "scheduledArrival": "13:55", "scheduledDeparture": "14:00", "dayOffset": 0, "platform": "5" },
+        { "stationCode": "BSB", "scheduledArrival": "16:15", "scheduledDeparture": null, "dayOffset": 0, "platform": "4" }
+      ]
+    },
+    {
+      "trainNumber": "12608",
+      "trainName": "Lalbagh Express (Demo)",
+      "stops": [
+        { "stationCode": "SBC", "scheduledArrival": null, "scheduledDeparture": "06:20", "dayOffset": 0, "platform": "2" },
+        { "stationCode": "MAS", "scheduledArrival": "12:15", "scheduledDeparture": null, "dayOffset": 0, "platform": "7" }
+      ]
+    },
+    {
+      "trainNumber": "12712",
+      "trainName": "Pinakini Express (Demo)",
+      "stops": [
+        { "stationCode": "MAS", "scheduledArrival": null, "scheduledDeparture": "13:05", "dayOffset": 0, "platform": "4" },
+        { "stationCode": "BZA", "scheduledArrival": "19:45", "scheduledDeparture": null, "dayOffset": 0, "platform": "1" }
+      ]
+    },
+    {
+      "trainNumber": "12842",
+      "trainName": "Coromandel Express (Demo Fallback)",
+      "stops": [
+        { "stationCode": "MAS", "scheduledArrival": null, "scheduledDeparture": "14:20", "dayOffset": 0, "platform": "3" },
+        { "stationCode": "BZA", "scheduledArrival": "20:50", "scheduledDeparture": null, "dayOffset": 0, "platform": "2" }
+      ]
+    }
+  ]
+}

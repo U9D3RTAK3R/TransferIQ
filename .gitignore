@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build artifacts
+dist/
+dist-lambda/
+build/
+*.tsbuildinfo
+
+# AWS CDK
+infra/cdk/cdk.out/
+cdk.context.json
+
+# Environment & Secrets (NEVER commit secrets)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# IDE & OS
+.DS_Store
+.vscode/
+.idea/
+*.log
+npm-debug.log*
+coverage/

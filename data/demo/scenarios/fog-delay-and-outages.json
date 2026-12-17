@@ -1,0 +1,95 @@
+{
+  "version": "demo-2026.12.1",
+  "scenarios": [
+    {
+      "id": "fog-delay-escalation",
+      "name": "Winter Fog Cascading Delay (NDLS -> CNB -> PRYJ/BSB)",
+      "description": "First train (12004) experiences progressive fog delays from +10m to +48m, shrinking transfer slack at CNB and triggering fallback suggestions.",
+      "travelDate": "2026-12-18",
+      "sampleTrip": {
+        "origin": "NDLS",
+        "interchange": "CNB",
+        "destination": "LKO",
+        "leg1TrainNumber": "12004",
+        "leg2TrainNumber": "12420",
+        "minTransferMinutes": 20,
+        "alertThresholdMinutes": 15
+      },
+      "timeline": [
+        {
+          "step": 1,
+          "label": "Clear departure — healthy slack",
+          "offsetMinutesFromObservation": 2,
+          "leg1DelayMinutes": 0,
+          "leg2DelayMinutes": 0,
+          "feedAvailable": true
+        },
+        {
+          "step": 2,
+          "label": "Dense fog near Aligarh — AT_RISK threshold crossed",
+          "offsetMinutesFromObservation": 3,
+          "leg1DelayMinutes": 15,
+          "leg2DelayMinutes": 0,
+          "feedAvailable": true
+        },
+        {
+          "step": 3,
+          "label": "Repeated poll at same delay — deduplication suppresses duplicate alert",
+          "offsetMinutesFromObservation": 4,
+          "leg1DelayMinutes": 16,
+          "leg2DelayMinutes": 0,
+          "feedAvailable": true
+        },
+        {
+          "step": 4,
+          "label": "Severe fog slowdown — MISSED_LIKELY escalation & fallback train surfaced",
+          "offsetMinutesFromObservation": 2,
+          "leg1DelayMinutes": 48,
+          "leg2DelayMinutes": 0,
+          "feedAvailable": true
+        }
+      ]
+    },
+    {
+      "id": "feed-outage-stale",
+      "name": "Feed Outage & Staleness Downgrade",
+      "description": "Observation ages beyond the 15-minute freshness window, downgrading to delayed/stale and widening arrival uncertainty, then falls back to timetable-only mode.",
+      "travelDate": "2026-12-18",
+      "sampleTrip": {
+        "origin": "SBC",
+        "interchange": "MAS",
+        "destination": "BZA",
+        "leg1TrainNumber": "12608",
+        "leg2TrainNumber": "12712",
+        "minTransferMinutes": 22,
+        "alertThresholdMinutes": 15
+      },
+      "timeline": [
+        {
+          "step": 1,
+          "label": "Fresh live/verified observation",
+          "offsetMinutesFromObservation": 4,
+          "leg1DelayMinutes": 18,
+          "leg2DelayMinutes": 0,
+          "feedAvailable": true
+        },
+        {
+          "step": 2,
+          "label": "Feed stalls (28 min old) — downgraded to delayed/stale with widened margin",
+          "offsetMinutesFromObservation": 28,
+          "leg1DelayMinutes": 18,
+          "leg2DelayMinutes": 0,
+          "feedAvailable": true
+        },
+        {
+          "step": 3,
+          "label": "Upstream outage — state becomes unavailable (Timetable-Only Mode)",
+          "offsetMinutesFromObservation": 0,
+          "leg1DelayMinutes": 0,
+          "leg2DelayMinutes": 0,
+          "feedAvailable": false
+        }
+      ]
+    }
+  ]
+}
