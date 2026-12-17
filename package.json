@@ -2,23 +2,40 @@
   "name": "transferiq",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "TransferIQ (Fog Mode) - Train-connection risk alerts with resilient, offline journey information",
-  "workspaces": [
-    "packages/*",
-    "services/*",
-    "apps/*",
-    "infra/cdk"
-  ],
   "scripts": {
-    "build": "npm --workspace=packages/domain run build && npm --workspace=services/ingestion run build && npm --workspace=services/connection-engine run build && npm --workspace=services/notifications run build && npm --workspace=apps/web run build && npm --workspace=infra/cdk run build",
-    "test": "npm run test --workspaces --if-present",
-    "typecheck": "npm run typecheck --workspaces --if-present",
-    "cdk:synth": "npm --workspace=infra/cdk run synth",
-    "dev:web": "npm --workspace=apps/web run dev",
-    "simulate": "node --experimental-strip-types tests/simulation/run-scenarios.ts"
+    "dev": "vite frontend",
+    "dev:web": "vite frontend",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p frontend/tsconfig.json",
+    "test": "node --experimental-strip-types --test tests/unit/*.test.ts",
+    "simulate": "node --experimental-strip-types tests/simulation/run-scenarios.ts",
+    "build:lambdas": "esbuild backend/ingestion/handler.ts backend/connection-engine/evaluator-handler.ts backend/connection-engine/api-handler.ts backend/connection-engine/fallback-task.ts backend/notifications/dispatcher.ts --bundle --platform=node --target=node22 --format=cjs --outdir=dist/lambda --outbase=backend --external:@aws-sdk/*",
+    "build:frontend": "vite build frontend",
+    "build": "npm run typecheck && npm run build:lambdas && npm run build:frontend",
+    "cdk:synth": "npm run build:lambdas && cdk synth --app \"node --experimental-strip-types infra/cdk-app.ts\" --output dist/cdk.out",
+    "cdk:deploy": "npm run build:lambdas && cdk deploy --app \"node --experimental-strip-types infra/cdk-app.ts\" --output dist/cdk.out",
+    "catalog:build": "node scripts/build-static-catalog.mjs"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.750.0",
+    "@aws-sdk/client-eventbridge": "^3.750.0",
+    "@aws-sdk/client-sfn": "^3.750.0",
+    "@aws-sdk/client-sns": "^3.750.0",
+    "@aws-sdk/lib-dynamodb": "^3.750.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.13.10",
-    "typescript": "^5.8.2"
+    "@types/react": "^19.0.8",
+    "@types/react-dom": "^19.0.3",
+    "@vitejs/plugin-react": "^4.3.4",
+    "aws-cdk": "^2.180.0",
+    "aws-cdk-lib": "^2.180.0",
+    "constructs": "^10.4.2",
+    "esbuild": "^0.25.12",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
   }
 }

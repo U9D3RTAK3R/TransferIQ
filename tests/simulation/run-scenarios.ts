@@ -9,9 +9,9 @@ import {
   type TrainObservation,
   type TrainSchedule,
   type Trip,
-} from '../../packages/domain/dist/index.js';
-import { findFallbackServices } from '../../services/connection-engine/dist/fallback-search.js';
-import { evaluateAlertPolicy, type PreviousAlertRecord } from '../../services/notifications/dist/policy.js';
+} from '../../backend/domain/index.ts';
+import { findFallbackServices } from '../../backend/connection-engine/fallback-search.ts';
+import { evaluateAlertPolicy, type PreviousAlertRecord } from '../../backend/notifications/policy.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

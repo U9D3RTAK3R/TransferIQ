@@ -1,17 +1,12 @@
 # Dependencies
 node_modules/
-.pnp
-.pnp.js
 
-# Build artifacts
+# Build & CDK outputs
 dist/
-dist-lambda/
 build/
-*.tsbuildinfo
-
-# AWS CDK
-infra/cdk/cdk.out/
+cdk.out/
 cdk.context.json
+*.tsbuildinfo
 
 # Environment & Secrets (NEVER commit secrets)
 .env

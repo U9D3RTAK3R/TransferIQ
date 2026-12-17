@@ -1,0 +1,11 @@
+{
+  "source": "datameet/railways (CC0 open community dataset)",
+  "note": "Historical static Indian Railways timetable snapshot; always cross-check with authorized live feeds before travel.",
+  "generatedAt": "2026-12-17T10:48:46.800Z",
+  "counts": {
+    "stations": 8967,
+    "trains": 5208,
+    "scheduleStops": 417080,
+    "shards": 55
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "app": "node --experimental-strip-types infra/cdk-app.ts",
+  "context": {
+    "@aws-cdk/aws-lambda:recognizeLayerVersion": true,
+    "@aws-cdk/core:checkSecretUsage": true
+  }
+}
