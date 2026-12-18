@@ -1,4 +1,4 @@
-const CACHE_NAME = 'transferiq-fog-mode-v2';
+const CACHE_NAME = 'transferiq-fog-mode-v5';
 const STATIC_ASSETS = ['/', '/index.html', '/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {
@@ -21,14 +21,36 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = event.notification.data?.url || '/';
+
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then((clientList) => {
+        for (const client of clientList) {
+          if ('focus' in client) {
+            return client.focus();
+          }
+        }
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(targetUrl);
+        }
+        return undefined;
+      })
+  );
+});
+
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache Vite dev modules or HMR endpoints
+  // Never cache Vite dev modules, HMR endpoints, or live API / proxy requests
   if (
+    url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/src/') ||
     url.pathname.startsWith('/@') ||
     url.pathname.startsWith('/node_modules/')
@@ -50,12 +72,30 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first for static data shards and hashed production assets
+  // Network-first for static catalog JSON so updated shards aren't poisoned by stale cache
+  if (url.pathname.startsWith('/data/')) {
+    event.respondWith(
+      fetch(event.request)
+        .then((response) => {
+          const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+          if (response.ok && !contentType.includes('text/html')) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+          return response;
+        })
+        .catch(() => caches.match(event.request))
+    );
+    return;
+  }
+
+  // Cache-first for hashed production assets
   event.respondWith(
     caches.match(event.request).then((cached) => {
       if (cached) return cached;
       return fetch(event.request).then((response) => {
-        if (response.ok) {
+        const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+        if (response.ok && !contentType.includes('text/html')) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         }

@@ -1,6 +1,7 @@
 import {
   buildIstIsoTimestamp,
   diffMinutes,
+  formatDurationMinutes,
   type FallbackOption,
   type TrainObservation,
   type TrainSchedule,
@@ -70,7 +71,7 @@ export function findFallbackServices(params: FallbackSearchParams): FallbackOpti
       liveStatusAvailable: liveAvailable,
       dataState: liveAvailable ? liveObs.provenance.dataState : 'unavailable',
       provenanceNote: liveAvailable
-        ? `Timetable + ${liveObs.provenance.provider} (${liveObs.delayMinutes >= 0 ? `+${liveObs.delayMinutes}` : liveObs.delayMinutes}m delay)`
+        ? `Timetable + ${liveObs.provenance.provider} (${liveObs.delayMinutes === 0 ? '+0m' : formatDurationMinutes(liveObs.delayMinutes, { signed: true })} delay)`
         : 'Sourced from verified static timetable; live running status unavailable.',
       estimatedSlackMinutes: marginMinutes,
     });

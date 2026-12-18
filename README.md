@@ -33,16 +33,26 @@ npm install
 # 3. Verify TypeScript types across backend, infra, tests, and frontend
 npm run typecheck
 
-# 4. Run all unit tests (9 tests)
+# 4. Run all unit tests (15 tests)
 npm test
 
 # 5. Run the end-to-end fog delay & feed outage scenario simulator
 npm run simulate
 
 # 6. Start the offline-first React PWA locally (http://localhost:5173)
+#    Works immediately out-of-the-box with Demo Simulator + full 8,967-station DataMeet CC0 catalog (no .env required).
 npm run dev
 # (or: npm run dev:web)
 ```
+
+### Optional: Connect a Live 3rd-Party Train Status API (e.g. `irctc.dev`)
+If you want live running delays instead of Demo Simulator mode:
+```bash
+cp .env.example .env
+```
+- **Local frontend (`npm run dev`):** Fill `VITE_LIVE_TRAIN_API_URL`, `VITE_LIVE_TRAIN_API_KEY`, `VITE_LIVE_TRAIN_AUTH_MODE=x-api-key`, `VITE_LIVE_TRAIN_PROVIDER_NAME=irctc_dev`, and `VITE_LIVE_DATE_PARAM=date` in `.env` (already ignored by `.gitignore`), then restart `npm run dev`. Local dev automatically proxies `https://api.irctc.dev` via `/api/irctc` to avoid browser CORS blocks.
+- **No file editing:** You can also enter your endpoint/key directly in the app under **Demo simulator → 3rd-Party Live Train Status API**.
+- **Production AWS backend:** Configure `TRAIN_FEED_PROVIDER=authorized_ntes` and `AUTHORIZED_FEED_*` on the deployed Lambdas, and set `VITE_API_BASE_URL=<HttpApiUrl>` in `.env`.
 
 ---
 
@@ -103,4 +113,5 @@ TransferIQ/
 - [01_Fog_Mode_Technical_Concept.pdf](docs/01_Fog_Mode_Technical_Concept.pdf) — Technical concept note & constraints
 - [02_Project_Plan_Setup_and_Prerequisites.md](docs/02_Project_Plan_Setup_and_Prerequisites.md) — AWS setup responsibilities and external data prerequisites
 - [03_Complete_Project_Workflow.md](docs/03_Complete_Project_Workflow.md) — End-to-end event-driven & offline-first workflow
+- [04_Why_Fog_and_Outage_Steps.md](docs/04_Why_Fog_and_Outage_Steps.md) — Exact formulas, heuristic estimates, and 7-step scenario math
 - [git-actions.md](docs/git-actions.md) — Git commands & team collaboration cheat sheet

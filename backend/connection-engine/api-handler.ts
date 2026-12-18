@@ -1,6 +1,7 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import {
+  assessObservationFreshness,
   evaluateConnection,
   type OfflineJourneyPack,
   type StationMetadata,
@@ -8,6 +9,7 @@ import {
   type TrainSchedule,
   type Trip,
 } from '../domain/index.ts';
+import { persistAndPublishObservation, selectAdapter } from '../ingestion/handler.ts';
 import { findFallbackServices } from './fallback-search.ts';
 import { reconcileTripUpdate } from './evaluator-handler.ts';
 
@@ -16,6 +18,7 @@ const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 export interface ApiGatewayHttpEvent {
   routeKey: string;
   pathParameters?: Record<string, string>;
+  queryStringParameters?: Record<string, string>;
   body?: string;
 }
 
@@ -38,9 +41,57 @@ function respond(statusCode: number, payload: unknown): ApiGatewayHttpResponse {
   };
 }
 
+async function fetchLatestOfficialObservation(
+  obsTable: string,
+  trainNumber: string,
+  travelDate: string
+): Promise<TrainObservation | null> {
+  if (!obsTable) return null;
+  const res = await ddb.send(
+    new QueryCommand({
+      TableName: obsTable,
+      KeyConditionExpression: 'pk = :pk AND begins_with(sk, :prefix)',
+      ExpressionAttributeValues: {
+        ':pk': `TRAIN#${trainNumber}#DATE#${travelDate}`,
+        ':prefix': 'SOURCE#',
+      },
+      ScanIndexForward: false,
+      Limit: 5,
+    })
+  );
+
+  const items = (res.Items ?? []) as TrainObservation[];
+  return items.find((i) => i.provenance.providerClass !== 'crowdsourced_experimental') ?? null;
+}
+
 export async function apiHandler(event: ApiGatewayHttpEvent): Promise<ApiGatewayHttpResponse> {
   const tripsTable = process.env.TRIPS_TABLE_NAME ?? '';
   const obsTable = process.env.OBSERVATIONS_TABLE_NAME ?? '';
+
+  if (event.routeKey === 'GET /trains/status') {
+    const trainNumber = event.queryStringParameters?.trainNumber?.trim();
+    const travelDate = event.queryStringParameters?.travelDate?.trim();
+    if (!trainNumber || !travelDate) {
+      return respond(400, { error: 'Missing trainNumber or travelDate query parameter' });
+    }
+
+    const nowIso = new Date().toISOString();
+    const cached = await fetchLatestOfficialObservation(obsTable, trainNumber, travelDate);
+    if (cached) {
+      const freshness = assessObservationFreshness(cached, nowIso);
+      if (freshness.effectiveState === 'live/verified') {
+        return respond(200, cached);
+      }
+    }
+
+    const liveObservation = await selectAdapter().fetchObservation({ trainNumber, travelDate });
+    if (liveObservation.provenance.dataState !== 'unavailable') {
+      await persistAndPublishObservation(liveObservation);
+      return respond(200, liveObservation);
+    }
+
+    return respond(200, cached ?? liveObservation);
+  }
 
   if (event.routeKey === 'POST /trips') {
     const trip = JSON.parse(event.body ?? '{}') as Trip;
@@ -77,20 +128,11 @@ export async function apiHandler(event: ApiGatewayHttpEvent): Promise<ApiGateway
     if (!tripRes.Item) return respond(404, { error: 'Trip not found' });
     const trip = tripRes.Item as Trip;
 
-    const obsRes = await ddb.send(
-      new QueryCommand({
-        TableName: obsTable,
-        KeyConditionExpression: 'pk = :pk',
-        ExpressionAttributeValues: {
-          ':pk': `TRAIN#${trip.leg1.trainNumber}#DATE#${trip.travelDate}`,
-        },
-        ScanIndexForward: false,
-        Limit: 1,
-      })
-    );
-
-    const leg1Obs = (obsRes.Items?.[0] as TrainObservation | undefined) ?? null;
-    const evaluation = evaluateConnection(trip, leg1Obs, null);
+    const [leg1Obs, leg2Obs] = await Promise.all([
+      fetchLatestOfficialObservation(obsTable, trip.leg1.trainNumber, trip.travelDate),
+      fetchLatestOfficialObservation(obsTable, trip.leg2.trainNumber, trip.travelDate),
+    ]);
+    const evaluation = evaluateConnection(trip, leg1Obs, leg2Obs);
 
     const fallbackStation: StationMetadata = {
       code: trip.interchange,
