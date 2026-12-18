@@ -48,7 +48,7 @@ npm run dev
 ### Optional: Connect a Live 3rd-Party Train Status API (e.g. `irctc.dev`)
 If you want live running delays instead of Demo Simulator mode:
 ```bash
-cp .env.example .env
+cp .env.template .env
 ```
 - **Local frontend (`npm run dev`):** Fill `VITE_LIVE_TRAIN_API_URL`, `VITE_LIVE_TRAIN_API_KEY`, `VITE_LIVE_TRAIN_AUTH_MODE=x-api-key`, `VITE_LIVE_TRAIN_PROVIDER_NAME=irctc_dev`, and `VITE_LIVE_DATE_PARAM=date` in `.env` (already ignored by `.gitignore`), then restart `npm run dev`. Local dev automatically proxies `https://api.irctc.dev` via `/api/irctc` to avoid browser CORS blocks.
 - **No file editing:** You can also enter your endpoint/key directly in the app under **Demo simulator → 3rd-Party Live Train Status API**.

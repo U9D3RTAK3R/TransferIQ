@@ -11,7 +11,7 @@ cdk.context.json
 # Environment & Secrets (NEVER commit secrets)
 .env
 .env.*
-!.env.example
+!.env.template
 *.pem
 *.key
 
