@@ -50,6 +50,7 @@ import {
   type ThirdPartyFeedConfig,
 } from './api/client';
 import { StationCombobox } from './components/StationCombobox';
+import { CelebrationBurst, type CelebrationBurstHandle } from './components/CelebrationBurst';
 
 function formatIstTime(iso: string): string {
   const date = new Date(Date.parse(iso) + 330 * 60_000);
@@ -858,6 +859,19 @@ export function App() {
 
   const activeEval = isOffline && cachedPack ? cachedPack.latestEvaluation : evaluation;
   const activeFallbacks = isOffline && cachedPack ? cachedPack.fallbackOptions : fallbackOptions;
+
+  const celebrationRef = useRef<CelebrationBurstHandle | null>(null);
+  const previousRiskLevelRef = useRef<RiskLevel>(activeEval.riskLevel);
+
+  useEffect(() => {
+    const prevRisk = previousRiskLevelRef.current;
+    const nextRisk = activeEval.riskLevel;
+    previousRiskLevelRef.current = nextRisk;
+
+    if (prevRisk !== 'SAFE' && nextRisk === 'SAFE') {
+      celebrationRef.current?.fire();
+    }
+  }, [activeEval.riskLevel]);
   const leg1ObservedDelay =
     activeEval.leg1ObservationState === 'unavailable'
       ? null
@@ -888,6 +902,7 @@ export function App() {
 
   return (
     <div className="app-shell">
+      <CelebrationBurst ref={celebrationRef} />
       <header className="topbar">
         <div className="brand">
           <div className="brand-row">
@@ -1210,6 +1225,13 @@ export function App() {
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  className="btn-toolbar"
+                  onClick={() => celebrationRef.current?.fire()}
+                >
+                  Test celebration
+                </button>
               </div>
               {activeScenarioLabel && (
                 <p className="simulator-caption">{activeScenarioLabel}</p>

@@ -23,6 +23,8 @@
     "@aws-sdk/client-sfn": "^3.750.0",
     "@aws-sdk/client-sns": "^3.750.0",
     "@aws-sdk/lib-dynamodb": "^3.750.0",
+    "@gsap/react": "^2.1.2",
+    "gsap": "^3.15.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

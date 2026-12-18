@@ -1,0 +1,60 @@
+.celebration-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 9999;
+  perspective: 800px;
+}
+
+.confetti-piece {
+  position: absolute;
+  bottom: -28px;
+  opacity: 0;
+  will-change: transform, opacity;
+  transform-style: preserve-3d;
+  user-select: none;
+}
+
+.confetti-left {
+  left: 0;
+}
+
+.confetti-right {
+  right: 0;
+}
+
+.confetti-rect {
+  width: 14px;
+  height: 9px;
+  border: 1.5px solid #111111;
+  border-radius: 2px;
+}
+
+.confetti-ribbon {
+  width: 7px;
+  height: 20px;
+  border: 1.5px solid #111111;
+  border-radius: 2px;
+}
+
+.confetti-dot {
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid #111111;
+  border-radius: 50%;
+}
+
+.confetti-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .celebration-overlay {
+    display: none;
+  }
+}
