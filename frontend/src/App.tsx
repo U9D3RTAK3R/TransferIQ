@@ -1,28 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ADVISORY_DISCLAIMER,
   buildIstIsoTimestamp,
   diffMinutes,
   evaluateConnection,
   formatDurationMinutes,
   type AlertDecision,
-  type CellEstimate,
   type DataState,
   type OfflineJourneyPack,
+  type Provenance,
   type RiskLevel,
+  type StationMetadata,
   type TrainObservation,
   type Trip,
 } from '../../backend/domain/index.ts';
-import { type ThirdPartyAuthMode } from '../../backend/ingestion/adapters/payload-normalizer.ts';
 import { findFallbackServices } from '../../backend/connection-engine/fallback-search.ts';
 import { evaluateAlertPolicy, type PreviousAlertRecord } from '../../backend/notifications/policy.ts';
-import {
-  DEMO_SCENARIOS,
-  DEMO_SCHEDULES,
-  DEMO_STATIONS,
-  DEMO_TIMETABLE_VERSION,
-  findStation,
-} from './data/demo-catalog';
 import {
   fetchCorridorSchedules,
   fetchScheduleShard,
@@ -31,32 +23,58 @@ import {
 } from './data/static-catalog-client';
 import {
   clearPendingMutation,
-  enqueueOfflineMutation,
   listPendingMutations,
   loadJourneyPackOffline,
   saveJourneyPackOffline,
 } from './offline/journey-pack-store';
 import {
+  checkInternetConnectivity,
   clearLiveApiCache,
-  clearThirdPartyConfig,
   fetchLiveTrainObservation,
+  getLiveFeedConfig,
   hasLiveFeedSource,
   isRemoteApiConfigured,
-  loadThirdPartyConfig,
+  loadCachedLiveObservations,
+  loadCachedLiveRouteSnapshots,
+  loadLastConnectedAt,
+  LiveFeedUnavailableError,
+  type LiveTrainRouteSnapshot,
   RateLimitError,
   reconcilePendingMutation,
-  saveThirdPartyConfig,
+  saveCachedLiveObservations,
+  saveLastConnectedAt,
   syncTripToBackend,
-  type ThirdPartyFeedConfig,
 } from './api/client';
-import { StationCombobox } from './components/StationCombobox';
+import { SearchableCombobox, StationCombobox } from './components/StationCombobox';
 import { CelebrationBurst, type CelebrationBurstHandle } from './components/CelebrationBurst';
+import { UnifiedRouteGauge } from './components/UnifiedRouteGauge';
 
-function formatIstTime(iso: string): string {
+const STATIC_CATALOG_VERSION = 'datameet-cc0';
+
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatIstTime(iso: string, includeDate = true): string {
   const date = new Date(Date.parse(iso) + 330 * 60_000);
   const hh = String(date.getUTCHours()).padStart(2, '0');
   const mm = String(date.getUTCMinutes()).padStart(2, '0');
-  return `${hh}:${mm} IST`;
+  if (!includeDate) return `${hh}:${mm} IST`;
+  const dd = String(date.getUTCDate()).padStart(2, '0');
+  const mon = SHORT_MONTHS[date.getUTCMonth()] ?? '';
+  return `${hh}:${mm} IST, ${dd} ${mon}`;
+}
+
+function formatInputDepartureWithDate(
+  hhmm: string,
+  travelDate: string,
+  schedule: Awaited<ReturnType<typeof fetchScheduleShard>>,
+  boardStationCode: string
+): string | null {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(hhmm) || !/^\d{4}-\d{2}-\d{2}$/.test(travelDate)) {
+    return null;
+  }
+  const boardStop = schedule?.stops.find((s) => s.stationCode === boardStationCode) ?? schedule?.stops[0];
+  const dayOffset = boardStop?.dayOffset ?? 0;
+  return formatIstTime(buildIstIsoTimestamp(travelDate, hhmm, dayOffset));
 }
 
 function stateBadgeClass(state: DataState): string {
@@ -73,13 +91,6 @@ function formatRiskLabel(level: RiskLevel): string {
   return 'Schedule only';
 }
 
-function riskToneClass(level: RiskLevel): string {
-  if (level === 'SAFE') return 'is-safe';
-  if (level === 'MISSED_LIKELY') return 'is-danger';
-  if (level === 'TIMETABLE_ONLY') return 'is-info';
-  return 'is-warn';
-}
-
 function formatDataStateLabel(state: DataState): string {
   if (state === 'live/verified') return 'Live verified';
   if (state === 'delayed/stale') return 'Delayed / stale';
@@ -87,12 +98,25 @@ function formatDataStateLabel(state: DataState): string {
   return 'Unavailable';
 }
 
-function clampInt(raw: string, min: number, max: number, fallback: number): number {
-  if (raw.trim() === '') return fallback;
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed)) return fallback;
-  return Math.min(max, Math.max(min, parsed));
+function formatProviderLabel(provenance: Provenance): string {
+  if (provenance.dataState === 'unavailable') return 'Unavailable';
+  if (provenance.providerClass === 'official_feed') return 'Live Rail Feed';
+  return 'Schedule Catalog';
 }
+
+function formatLastConnectedLabel(lastConnectedAt: string | null, nowMs: number): string {
+  if (!lastConnectedAt) return 'Last connected: not yet';
+  const parsedMs = Date.parse(lastConnectedAt);
+  if (!Number.isFinite(parsedMs)) return 'Last connected: not yet';
+  const elapsedSec = Math.max(0, Math.floor((nowMs - parsedMs) / 1000));
+  if (elapsedSec < 60) return 'Last connected: just now';
+  const elapsedMin = Math.floor(elapsedSec / 60);
+  return `Last connected: ${formatDurationMinutes(elapsedMin)} ago`;
+}
+
+const DEFAULT_MIN_TRANSFER_MINUTES = 20;
+const DEFAULT_ALERT_THRESHOLD_MINUTES = 15;
+const DEFAULT_QUIET_HOURS_ENABLED = false;
 
 function getTodayIstDateString(): string {
   return new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
@@ -146,10 +170,6 @@ function buildCalendarGrid(year: number, monthIndex: number): Array<{ dateStr: s
   return cells;
 }
 
-function toGaugePct(minutes: number, minScale = -30, maxScale = 60): number {
-  const clamped = Math.max(minScale, Math.min(maxScale, minutes));
-  return ((clamped - minScale) / (maxScale - minScale)) * 100;
-}
 
 type ThemeMode = 'dark' | 'light';
 
@@ -161,6 +181,18 @@ function getInitialTheme(): ThemeMode {
     // Ignore storage errors
   }
   return 'light';
+}
+
+function buildFallbackStationMeta(code: string): StationMetadata {
+  return {
+    code,
+    name: code,
+    platforms: 8,
+    defaultMinTransferMinutes: 20,
+    transferTimeSource: 'user_configurable_estimate',
+    accessibilityBufferMinutes: 8,
+    boardingCutoffMinutes: 5,
+  };
 }
 
 interface AlertLogEntry extends AlertDecision {
@@ -177,64 +209,69 @@ export function App() {
     return { year: parsed.year, month: parsed.month };
   });
   const datePickerRef = useRef<HTMLDivElement | null>(null);
-  const [origin, setOrigin] = useState('NDLS');
-  const [interchange, setInterchange] = useState('CNB');
-  const [destination, setDestination] = useState('LKO');
-  const [leg1TrainNo, setLeg1TrainNo] = useState('12004');
-  const [leg2TrainNo, setLeg2TrainNo] = useState('12420');
-  const [minTransferMinutes, setMinTransferMinutes] = useState(20);
-  const [alertThresholdMinutes, setAlertThresholdMinutes] = useState(15);
-  const [quietHoursEnabled, setQuietHoursEnabled] = useState(false);
 
-  // Simulation & connectivity controls
-  const [simulatedDelayMinutes, setSimulatedDelayMinutes] = useState(12);
-  const [observationAgeMinutes, setObservationAgeMinutes] = useState(3);
-  const [feedAvailable, setFeedAvailable] = useState(true);
-  const [isOffline, setIsOffline] = useState(
+  const [origin, setOrigin] = useState('');
+  const [interchange, setInterchange] = useState('');
+  const [destination, setDestination] = useState('');
+  const [leg1TrainNo, setLeg1TrainNo] = useState('');
+  const [leg2TrainNo, setLeg2TrainNo] = useState('');
+  const [leg1DepartureTime, setLeg1DepartureTime] = useState('');
+  const [leg2DepartureTime, setLeg2DepartureTime] = useState('');
+  const minTransferMinutes = DEFAULT_MIN_TRANSFER_MINUTES;
+  const alertThresholdMinutes = DEFAULT_ALERT_THRESHOLD_MINUTES;
+  const quietHoursEnabled = DEFAULT_QUIET_HOURS_ENABLED;
+
+  // Real browser connectivity & live API state
+  const liveConfig = useMemo(() => getLiveFeedConfig(), []);
+  const [isBrowserOffline, setIsBrowserOffline] = useState(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
-  const [pendingSyncCount, setPendingSyncCount] = useState(0);
-  const [deviceSyncVersion, setDeviceSyncVersion] = useState(1);
-
-  // 3rd-party / backend live feed configuration & telemetry state
-  const [thirdPartyConfig, setThirdPartyConfig] = useState<ThirdPartyFeedConfig>(() =>
-    loadThirdPartyConfig()
+  const [connectionLost, setConnectionLost] = useState(false);
+  const [dismissedConnectionToast, setDismissedConnectionToast] = useState(false);
+  const [dismissedOfflineToast, setDismissedOfflineToast] = useState(false);
+  const [lastConnectedAt, setLastConnectedAt] = useState<string | null>(() => loadLastConnectedAt());
+  const [liveObservationsByKey, setLiveObservationsByKey] = useState<Record<string, TrainObservation>>(() =>
+    loadCachedLiveObservations()
   );
-  const [draftFeedConfig, setDraftFeedConfig] = useState<ThirdPartyFeedConfig>(() =>
-    loadThirdPartyConfig()
+  const [liveSnapshotsByKey, setLiveSnapshotsByKey] = useState<Record<string, LiveTrainRouteSnapshot>>(() =>
+    loadCachedLiveRouteSnapshots()
   );
-  const [feedMode, setFeedMode] = useState<'demo' | 'live'>(() =>
-    hasLiveFeedSource(loadThirdPartyConfig()) ? 'live' : 'demo'
-  );
-  const [liveObservationsByKey, setLiveObservationsByKey] = useState<Record<string, TrainObservation>>({});
-  const [liveClockIso, setLiveClockIso] = useState<string>(() => new Date().toISOString());
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
   const [isFetchingLive, setIsFetchingLive] = useState(false);
   const [checkingFallbackTrain, setCheckingFallbackTrain] = useState<string | null>(null);
-  const [liveFeedError, setLiveFeedError] = useState<string | null>(null);
   const [liveRefreshTick, setLiveRefreshTick] = useState(0);
 
-  // Experimental consented Journey Mode (off by default)
-  const [journeyModeConsent, setJourneyModeConsent] = useState(false);
   const [cachedPack, setCachedPack] = useState<OfflineJourneyPack | null>(null);
   const [alertHistory, setAlertHistory] = useState<AlertLogEntry[]>([]);
   const [previousAlert, setPreviousAlert] = useState<PreviousAlertRecord | null>(null);
 
-  // Full DataMeet CC0 static dataset (enabled by default)
+  // Static DataMeet CC0 railway timetable catalog (stations & schedules)
   const [fullCatalog, setFullCatalog] = useState<StaticCatalogSummary | null>(null);
-  const [staticLeg1Schedule, setStaticLeg1Schedule] = useState<typeof DEMO_SCHEDULES[number] | null>(null);
-  const [staticLeg2Schedule, setStaticLeg2Schedule] = useState<typeof DEMO_SCHEDULES[number] | null>(null);
-  const [staticFallbackSchedules, setStaticFallbackSchedules] = useState<typeof DEMO_SCHEDULES>([]);
-  const [staticLoadStatus, setStaticLoadStatus] = useState('Loading DataMeet static catalog...');
-
-  // Landing UI state management (loading, inline error/retry, pending guards, simulator drawer)
-  const [isLoadingCatalog, setIsLoadingCatalog] = useState(false);
+  const [staticLeg1Schedule, setStaticLeg1Schedule] = useState<Awaited<ReturnType<typeof fetchScheduleShard>>>(null);
+  const [staticLeg2Schedule, setStaticLeg2Schedule] = useState<Awaited<ReturnType<typeof fetchScheduleShard>>>(null);
+  const [leg1CorridorSchedules, setLeg1CorridorSchedules] = useState<
+    Awaited<ReturnType<typeof fetchCorridorSchedules>>
+  >([]);
+  const [staticFallbackSchedules, setStaticFallbackSchedules] = useState<
+    Awaited<ReturnType<typeof fetchCorridorSchedules>>
+  >([]);
+  const [isLoadingCatalog, setIsLoadingCatalog] = useState(true);
   const [isLoadingShards, setIsLoadingShards] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [isEvaluatingAlert, setIsEvaluatingAlert] = useState(false);
-  const [isSimulatorOpen, setIsSimulatorOpen] = useState(false);
-  const [activeScenarioKey, setActiveScenarioKey] = useState<string | null>(null);
-  const [activeScenarioLabel, setActiveScenarioLabel] = useState<string>('');
+  const [isAlertPanelOpen, setIsAlertPanelOpen] = useState(false);
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+
+  const celebrationRef = useRef<CelebrationBurstHandle | null>(null);
+  const lastVerdictStateRef = useRef<'none' | 'non_safe' | 'safe'>('none');
+
+  // Relative clock tick every 15s for "Last connected" and observation freshness
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowTickMs(Date.now());
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (!isCalendarOpen) return;
@@ -282,49 +319,63 @@ export function App() {
   }, [theme]);
 
   const loadStaticCatalogWithFeedback = async () => {
-    if (isLoadingCatalog) return;
     setIsLoadingCatalog(true);
     setCatalogError(null);
-    setStaticLoadStatus('Loading DataMeet static timetable catalog...');
     try {
       const loaded = await loadDataMeetCatalog();
       setFullCatalog(loaded);
-      setStaticLoadStatus(
-        `Loaded ${loaded.stations.length.toLocaleString()} stations and ${loaded.trains.length.toLocaleString()} trains (DataMeet CC0)`
-      );
     } catch (error) {
+      console.error('[TransferIQ Catalog]', error);
       const message =
-        error instanceof Error ? error.message : 'Unable to load the static timetable catalog.';
+        error instanceof Error ? error.message : 'Unable to load the railway timetable catalog.';
       setCatalogError(message);
-      setStaticLoadStatus('Static catalog unavailable');
     } finally {
       setIsLoadingCatalog(false);
     }
   };
 
-  // Automatically load the full DataMeet CC0 static catalog on startup
+  // Load DataMeet CC0 station & train catalog on startup
   useEffect(() => {
     void loadStaticCatalogWithFeedback();
   }, []);
 
+  // Load schedule shards and forward-only corridor trains when stations or trains change
   useEffect(() => {
     if (!fullCatalog) return;
+    const hasLeg1Corridor = Boolean(origin && interchange && origin !== interchange);
+    const hasLeg2Corridor = Boolean(interchange && destination && interchange !== destination);
+    if (!leg1TrainNo && !leg2TrainNo && !hasLeg1Corridor && !hasLeg2Corridor) {
+      setStaticLeg1Schedule(null);
+      setStaticLeg2Schedule(null);
+      setLeg1CorridorSchedules([]);
+      setStaticFallbackSchedules([]);
+      setIsLoadingShards(false);
+      return;
+    }
+
     let cancelled = false;
     setIsLoadingShards(true);
     setCatalogError(null);
     Promise.all([
-      fetchScheduleShard(leg1TrainNo),
-      fetchScheduleShard(leg2TrainNo),
-      fetchCorridorSchedules(fullCatalog, interchange, destination),
+      leg1TrainNo ? fetchScheduleShard(leg1TrainNo) : Promise.resolve(null),
+      leg2TrainNo ? fetchScheduleShard(leg2TrainNo) : Promise.resolve(null),
+      hasLeg1Corridor
+        ? fetchCorridorSchedules(fullCatalog, origin, interchange)
+        : Promise.resolve([]),
+      hasLeg2Corridor
+        ? fetchCorridorSchedules(fullCatalog, interchange, destination)
+        : Promise.resolve([]),
     ])
-      .then(([s1, s2, fallbacks]) => {
+      .then(([s1, s2, leg1Forward, leg2Forward]) => {
         if (cancelled) return;
         setStaticLeg1Schedule(s1);
         setStaticLeg2Schedule(s2);
-        setStaticFallbackSchedules(fallbacks);
+        setLeg1CorridorSchedules(leg1Forward);
+        setStaticFallbackSchedules(leg2Forward);
       })
       .catch((error) => {
         if (cancelled) return;
+        console.error('[TransferIQ Shards]', error);
         setCatalogError(
           error instanceof Error ? error.message : 'Failed to load train schedule shards.'
         );
@@ -335,74 +386,154 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [fullCatalog, leg1TrainNo, leg2TrainNo, interchange, destination]);
+  }, [fullCatalog, origin, interchange, destination, leg1TrainNo, leg2TrainNo]);
 
   const availableStations = useMemo(
-    () => (fullCatalog ? fullCatalog.stations : DEMO_STATIONS),
+    () => (fullCatalog ? fullCatalog.stations : []),
     [fullCatalog]
   );
 
   const interchangeMeta = useMemo(() => {
-    if (fullCatalog) {
+    if (fullCatalog && interchange) {
       const found = fullCatalog.stations.find((s) => s.code === interchange);
       if (found) return found;
     }
-    return findStation(interchange);
+    return buildFallbackStationMeta(interchange || 'HUB');
   }, [fullCatalog, interchange]);
 
   const leg1TrainOptions = useMemo(() => {
-    if (!fullCatalog) return DEMO_SCHEDULES;
-    const fromSet = new Set(fullCatalog.stationTrains[origin] ?? []);
-    const matching = (fullCatalog.stationTrains[interchange] ?? []).filter((t) => fromSet.has(t));
-    return matching.length > 0
-      ? fullCatalog.trains.filter((t) => matching.includes(t.trainNumber))
-      : fullCatalog.trains.slice(0, 100);
-  }, [fullCatalog, origin, interchange]);
+    if (!fullCatalog || !origin || !interchange || origin === interchange) return [];
+    return leg1CorridorSchedules.map((s) => ({
+      trainNumber: s.trainNumber,
+      trainName: s.trainName,
+    }));
+  }, [fullCatalog, origin, interchange, leg1CorridorSchedules]);
 
   const leg2TrainOptions = useMemo(() => {
-    if (!fullCatalog) return DEMO_SCHEDULES;
-    const fromSet = new Set(fullCatalog.stationTrains[interchange] ?? []);
-    const matching = (fullCatalog.stationTrains[destination] ?? []).filter((t) => fromSet.has(t));
-    return matching.length > 0
-      ? fullCatalog.trains.filter((t) => matching.includes(t.trainNumber))
-      : fullCatalog.trains.slice(0, 100);
-  }, [fullCatalog, interchange, destination]);
+    if (!fullCatalog || !interchange || !destination || interchange === destination) return [];
+    return staticFallbackSchedules.map((s) => ({
+      trainNumber: s.trainNumber,
+      trainName: s.trainName,
+    }));
+  }, [fullCatalog, interchange, destination, staticFallbackSchedules]);
+
+  const leg1TrainComboboxOptions = useMemo(
+    () => leg1TrainOptions.map((t) => ({ code: t.trainNumber, name: t.trainName })),
+    [leg1TrainOptions]
+  );
+
+  const leg2TrainComboboxOptions = useMemo(
+    () => leg2TrainOptions.map((t) => ({ code: t.trainNumber, name: t.trainName })),
+    [leg2TrainOptions]
+  );
 
   useEffect(() => {
     if (!fullCatalog) return;
-    if (leg1TrainOptions.length > 0 && !leg1TrainOptions.some((t) => t.trainNumber === leg1TrainNo)) {
-      setLeg1TrainNo(leg1TrainOptions[0].trainNumber);
+    if (!origin || !interchange || origin === interchange) {
+      if (leg1TrainNo) setLeg1TrainNo('');
+      if (leg1DepartureTime) setLeg1DepartureTime('');
+      return;
     }
-  }, [fullCatalog, leg1TrainOptions, leg1TrainNo]);
+    if (
+      leg1TrainNo &&
+      leg1TrainOptions.length > 0 &&
+      !leg1TrainOptions.some((t) => t.trainNumber === leg1TrainNo)
+    ) {
+      setLeg1TrainNo('');
+      setLeg1DepartureTime('');
+    }
+  }, [fullCatalog, origin, interchange, leg1TrainOptions, leg1TrainNo, leg1DepartureTime]);
 
   useEffect(() => {
     if (!fullCatalog) return;
-    if (leg2TrainOptions.length > 0 && !leg2TrainOptions.some((t) => t.trainNumber === leg2TrainNo)) {
-      setLeg2TrainNo(leg2TrainOptions[0].trainNumber);
+    if (!interchange || !destination || interchange === destination) {
+      if (leg2TrainNo) setLeg2TrainNo('');
+      if (leg2DepartureTime) setLeg2DepartureTime('');
+      return;
     }
-  }, [fullCatalog, leg2TrainOptions, leg2TrainNo]);
+    if (
+      leg2TrainNo &&
+      leg2TrainOptions.length > 0 &&
+      !leg2TrainOptions.some((t) => t.trainNumber === leg2TrainNo)
+    ) {
+      setLeg2TrainNo('');
+      setLeg2DepartureTime('');
+    }
+  }, [fullCatalog, interchange, destination, leg2TrainOptions, leg2TrainNo, leg2DepartureTime]);
 
-  // Build canonical Trip object from selections
-  const trip: Trip = useMemo(() => {
-    const leg1Train =
-      staticLeg1Schedule ||
-      DEMO_SCHEDULES.find((t) => t.trainNumber === leg1TrainNo) ||
-      DEMO_SCHEDULES[0];
-    const leg2Train =
-      staticLeg2Schedule ||
-      DEMO_SCHEDULES.find((t) => t.trainNumber === leg2TrainNo) ||
-      DEMO_SCHEDULES[4];
+  useEffect(() => {
+    if (!staticLeg1Schedule) return;
+    const boardStop =
+      staticLeg1Schedule.stops.find((s) => s.stationCode === origin) ?? staticLeg1Schedule.stops[0];
+    if (boardStop?.scheduledDeparture) {
+      setLeg1DepartureTime(boardStop.scheduledDeparture);
+    }
+  }, [staticLeg1Schedule, origin]);
 
-    const l1Board = leg1Train.stops.find((s) => s.stationCode === origin) ?? leg1Train.stops[0];
+  useEffect(() => {
+    if (!staticLeg2Schedule) return;
+    const boardStop =
+      staticLeg2Schedule.stops.find((s) => s.stationCode === interchange) ??
+      staticLeg2Schedule.stops[0];
+    if (boardStop?.scheduledDeparture) {
+      setLeg2DepartureTime(boardStop.scheduledDeparture);
+    }
+  }, [staticLeg2Schedule, interchange]);
+
+  const hasRouteConflict = Boolean(
+    (origin && interchange && origin === interchange) ||
+      (interchange && destination && interchange === destination) ||
+      (origin && destination && origin === destination) ||
+      (leg1TrainNo && leg2TrainNo && leg1TrainNo === leg2TrainNo)
+  );
+
+  const areAllTrainIdentitiesReady = Boolean(
+    origin &&
+      interchange &&
+      destination &&
+      !hasRouteConflict &&
+      /^\d{4}-\d{2}-\d{2}$/.test(travelDate) &&
+      leg1TrainNo &&
+      leg2TrainNo &&
+      /^([01]\d|2[0-3]):[0-5]\d$/.test(leg1DepartureTime) &&
+      /^([01]\d|2[0-3]):[0-5]\d$/.test(leg2DepartureTime)
+  );
+
+  // Build canonical Trip only from verified static DataMeet train schedules (never demo fixtures)
+  const trip: Trip | null = useMemo(() => {
+    if (
+      !origin ||
+      !interchange ||
+      !destination ||
+      !leg1TrainNo ||
+      !leg2TrainNo ||
+      hasRouteConflict ||
+      !staticLeg1Schedule ||
+      !staticLeg2Schedule
+    ) {
+      return null;
+    }
+
+    const l1Board =
+      staticLeg1Schedule.stops.find((s) => s.stationCode === origin) ?? staticLeg1Schedule.stops[0];
     const l1Alight =
-      leg1Train.stops.find((s) => s.stationCode === interchange) ??
-      leg1Train.stops[leg1Train.stops.length - 1];
+      staticLeg1Schedule.stops.find((s) => s.stationCode === interchange) ??
+      staticLeg1Schedule.stops[staticLeg1Schedule.stops.length - 1];
 
     const l2Board =
-      leg2Train.stops.find((s) => s.stationCode === interchange) ?? leg2Train.stops[0];
+      staticLeg2Schedule.stops.find((s) => s.stationCode === interchange) ??
+      staticLeg2Schedule.stops[0];
     const l2Alight =
-      leg2Train.stops.find((s) => s.stationCode === destination) ??
-      leg2Train.stops[leg2Train.stops.length - 1];
+      staticLeg2Schedule.stops.find((s) => s.stationCode === destination) ??
+      staticLeg2Schedule.stops[staticLeg2Schedule.stops.length - 1];
+
+    const isHhMm = (val: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(val);
+    const l1DepartureHhMm = isHhMm(leg1DepartureTime)
+      ? leg1DepartureTime
+      : (l1Board.scheduledDeparture ?? '06:00');
+    const l2DepartureHhMm = isHhMm(leg2DepartureTime)
+      ? leg2DepartureTime
+      : (l2Board.scheduledDeparture ?? '12:10');
 
     return {
       tripId: `trip-${origin}-${interchange}-${destination}-${travelDate}`,
@@ -411,13 +542,13 @@ export function App() {
       destination,
       travelDate,
       leg1: {
-        trainNumber: leg1Train.trainNumber,
-        trainName: leg1Train.trainName,
+        trainNumber: staticLeg1Schedule.trainNumber,
+        trainName: staticLeg1Schedule.trainName,
         boardingStation: l1Board.stationCode,
         alightingStation: l1Alight.stationCode,
         scheduledDepartureIso: buildIstIsoTimestamp(
           travelDate,
-          l1Board.scheduledDeparture ?? '06:00',
+          l1DepartureHhMm,
           l1Board.dayOffset
         ),
         scheduledArrivalIso: buildIstIsoTimestamp(
@@ -428,13 +559,13 @@ export function App() {
         platform: l1Alight.platform,
       },
       leg2: {
-        trainNumber: leg2Train.trainNumber,
-        trainName: leg2Train.trainName,
+        trainNumber: staticLeg2Schedule.trainNumber,
+        trainName: staticLeg2Schedule.trainName,
         boardingStation: l2Board.stationCode,
         alightingStation: l2Alight.stationCode,
         scheduledDepartureIso: buildIstIsoTimestamp(
           travelDate,
-          l2Board.scheduledDeparture ?? '12:10',
+          l2DepartureHhMm,
           l2Board.dayOffset
         ),
         scheduledArrivalIso: buildIstIsoTimestamp(
@@ -455,41 +586,76 @@ export function App() {
         allowCriticalOverride: true,
       },
       updatedAt: new Date().toISOString(),
-      deviceSyncVersion,
+      deviceSyncVersion: 1,
     };
   }, [
     origin,
     interchange,
     destination,
     travelDate,
-    leg1TrainNo,
-    leg2TrainNo,
+    leg1DepartureTime,
+    leg2DepartureTime,
     minTransferMinutes,
     alertThresholdMinutes,
     quietHoursEnabled,
     interchangeMeta,
-    deviceSyncVersion,
     staticLeg1Schedule,
     staticLeg2Schedule,
   ]);
 
-  const nowIso = useMemo(
-    () => (feedMode === 'live' ? liveClockIso : buildIstIsoTimestamp(travelDate, '10:30')),
-    [feedMode, liveClockIso, travelDate]
-  );
+  const nowIso = useMemo(() => new Date(nowTickMs).toISOString(), [nowTickMs]);
 
-  // Keep live freshness clock ticking so observations naturally transition live -> stale -> unavailable
+  // Listen to browser online/offline transitions and silently re-fetch on reconnect
   useEffect(() => {
-    if (feedMode !== 'live') return;
-    const timer = window.setInterval(() => {
-      setLiveClockIso(new Date().toISOString());
-    }, 30_000);
-    return () => window.clearInterval(timer);
-  }, [feedMode]);
+    const onOnline = async () => {
+      const hasInternet = await checkInternetConnectivity();
+      setIsBrowserOffline(!hasInternet);
+      clearLiveApiCache();
+      setLiveRefreshTick((t) => t + 1);
+      const pending = await listPendingMutations();
+      for (const item of pending) {
+        const ok = await reconcilePendingMutation(item);
+        if (ok) await clearPendingMutation(item.id);
+      }
+    };
+    const onOffline = () => {
+      setIsBrowserOffline(true);
+      setConnectionLost(true);
+      setDismissedConnectionToast(false);
+      setDismissedOfflineToast(false);
+    };
 
-  // Fetch live Leg 1 + Leg 2 train observations sequentially with burst protection & 429 backoff
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  // Fetch live Leg 1 + Leg 2 train observations sequentially only after all train identities are entered
   useEffect(() => {
-    if (feedMode !== 'live' || isOffline || !hasLiveFeedSource(thirdPartyConfig)) {
+    if (!areAllTrainIdentitiesReady) {
+      setIsFetchingLive(false);
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setIsBrowserOffline(true);
+      setConnectionLost(true);
+      setDismissedConnectionToast(false);
+      setDismissedOfflineToast(false);
+      return;
+    }
+
+    if (!hasLiveFeedSource(liveConfig)) {
+      console.error('[TransferIQ Live API] No live API endpoint configured.');
+      void checkInternetConnectivity().then((online) => {
+        setIsBrowserOffline(!online);
+        setConnectionLost(true);
+        setDismissedConnectionToast(false);
+        if (!online) setDismissedOfflineToast(false);
+      });
       return;
     }
 
@@ -501,69 +667,118 @@ export function App() {
     const pauseMs = (ms: number) =>
       new Promise<void>((resolve) => {
         const t = window.setTimeout(resolve, ms);
-        controller.signal.addEventListener('abort', () => {
-          window.clearTimeout(t);
-          resolve();
-        }, { once: true });
+        controller.signal.addEventListener(
+          'abort',
+          () => {
+            window.clearTimeout(t);
+            resolve();
+          },
+          { once: true }
+        );
       });
+
+    const recordLiveSuccess = (updates: Record<string, TrainObservation>) => {
+      const connectedIso = new Date().toISOString();
+      setLastConnectedAt(connectedIso);
+      saveLastConnectedAt(connectedIso);
+      setNowTickMs(Date.parse(connectedIso));
+      setConnectionLost(false);
+      setDismissedConnectionToast(false);
+      setDismissedOfflineToast(false);
+      setLiveObservationsByKey((prev) => {
+        const merged = { ...prev, ...updates };
+        saveCachedLiveObservations(merged);
+        return merged;
+      });
+      setLiveSnapshotsByKey(loadCachedLiveRouteSnapshots());
+    };
 
     const runFetch = async () => {
       if (cancelled) return;
       setIsFetchingLive(true);
-      setLiveFeedError(null);
 
       const updates: Record<string, TrainObservation> = {};
-      const errors: string[] = [];
+      let hadConnectionError = false;
+      let hadUnavailableResponse = false;
       let hitRateLimit = false;
 
       try {
         try {
           const leg1Val = await fetchLiveTrainObservation(
             { trainNumber: leg1TrainNo, travelDate },
-            thirdPartyConfig,
+            liveConfig,
             { signal: controller.signal }
           );
-          if (!cancelled && leg1Val) {
+          if (!cancelled) {
             updates[`${leg1TrainNo}#${travelDate}`] = leg1Val;
           }
         } catch (err) {
-          if (err instanceof DOMException && err.name === 'AbortError') return;
+          if (err instanceof DOMException && err.name === 'AbortError' && controller.signal.aborted) {
+            return;
+          }
+          if (err instanceof LiveFeedUnavailableError) {
+            hadUnavailableResponse = true;
+          } else {
+            hadConnectionError = true;
+          }
           if (err instanceof RateLimitError) hitRateLimit = true;
-          errors.push(err instanceof Error ? err.message : 'Leg 1 live fetch failed');
+          console.error('[TransferIQ Live API] Leg 1 fetch error:', err);
         }
 
         if (cancelled) return;
 
-        // Space Leg 2 request by 1.2s and skip it if Leg 1 already hit HTTP 429
         if (!hitRateLimit && leg2TrainNo !== leg1TrainNo) {
-          await pauseMs(1200);
+          await pauseMs(2500);
           if (cancelled || controller.signal.aborted) return;
 
           try {
             const leg2Val = await fetchLiveTrainObservation(
               { trainNumber: leg2TrainNo, travelDate },
-              thirdPartyConfig,
+              liveConfig,
               { signal: controller.signal }
             );
-            if (!cancelled && leg2Val) {
+            if (!cancelled) {
               updates[`${leg2TrainNo}#${travelDate}`] = leg2Val;
             }
           } catch (err) {
-            if (err instanceof DOMException && err.name === 'AbortError') return;
+            if (err instanceof DOMException && err.name === 'AbortError' && controller.signal.aborted) {
+              return;
+            }
+            if (err instanceof LiveFeedUnavailableError) {
+              hadUnavailableResponse = true;
+            } else {
+              hadConnectionError = true;
+            }
             if (err instanceof RateLimitError) hitRateLimit = true;
-            errors.push(err instanceof Error ? err.message : 'Leg 2 live fetch failed');
+            console.error('[TransferIQ Live API] Leg 2 fetch error:', err);
           }
         }
 
         if (cancelled) return;
 
-        setLiveClockIso(new Date().toISOString());
         if (Object.keys(updates).length > 0) {
-          setLiveObservationsByKey((prev) => ({ ...prev, ...updates }));
+          // At least one train observation succeeded, so the database/API connection is alive
+          setIsBrowserOffline(false);
+          recordLiveSuccess(updates);
+        } else if (hadConnectionError) {
+          const hasInternet = await checkInternetConnectivity(controller.signal);
+          if (cancelled || controller.signal.aborted) return;
+          setIsBrowserOffline(!hasInternet);
+          setConnectionLost(true);
+          setDismissedConnectionToast(false);
+          if (!hasInternet) {
+            setDismissedOfflineToast(false);
+          }
+        } else if (hadUnavailableResponse) {
+          // HTTP 200 API response reached the database, but no live train run exists yet
+          const connectedIso = new Date().toISOString();
+          setIsBrowserOffline(false);
+          setConnectionLost(false);
+          setLastConnectedAt(connectedIso);
+          saveLastConnectedAt(connectedIso);
+          setNowTickMs(Date.parse(connectedIso));
         }
-        if (errors.length > 0) {
-          setLiveFeedError(errors.join(' · '));
-        }
+
         if (hitRateLimit && pollTimer !== undefined) {
           window.clearInterval(pollTimer);
           pollTimer = undefined;
@@ -575,12 +790,11 @@ export function App() {
       }
     };
 
-    // Debounce initial mount/route changes so React StrictMode and catalog shards don't burst API
     initialTimer = window.setTimeout(() => {
       void runFetch();
     }, 450);
 
-    const pollMs = Math.max(30, thirdPartyConfig.pollIntervalSeconds) * 1000;
+    const pollMs = Math.max(30, liveConfig.pollIntervalSeconds) * 1000;
     pollTimer = window.setInterval(() => {
       void runFetch();
     }, pollMs);
@@ -591,127 +805,62 @@ export function App() {
       if (pollTimer !== undefined) window.clearInterval(pollTimer);
       controller.abort();
     };
-  }, [
-    feedMode,
-    isOffline,
-    thirdPartyConfig,
-    leg1TrainNo,
-    leg2TrainNo,
-    travelDate,
-    liveRefreshTick,
-  ]);
+  }, [areAllTrainIdentitiesReady, isBrowserOffline, liveConfig, leg1TrainNo, leg2TrainNo, travelDate, liveRefreshTick]);
 
   // Sync updated trip preferences to AWS backend when configured
   useEffect(() => {
-    if (feedMode !== 'live' || isOffline || !isRemoteApiConfigured()) return;
-    void syncTripToBackend(trip).catch(() => undefined);
-  }, [feedMode, isOffline, trip]);
+    if (!trip || isBrowserOffline || !isRemoteApiConfigured()) return;
+    void syncTripToBackend(trip).catch((err) => {
+      console.error('[TransferIQ Trip Sync]', err);
+    });
+  }, [isBrowserOffline, trip]);
 
-  const demoLeg1Observation: TrainObservation | null = useMemo(() => {
-    if (!feedAvailable) return null;
-    const obsTimeMs = Date.parse(nowIso) - observationAgeMinutes * 60_000;
-    return {
-      trainNumber: trip.leg1.trainNumber,
-      travelDate,
-      currentStationCode: 'CNB-APPR',
-      delayMinutes: simulatedDelayMinutes,
-      provenance: {
-        provider: 'demo_ntes_fixture',
-        providerClass: 'demo',
-        observationTime: new Date(obsTimeMs).toISOString(),
-        retrievalTime: nowIso,
-        dataState: 'live/verified',
-        confidenceScore: 0.88,
-        note: 'Seeded demo fixture (replace with authorized NTES adapter in production).',
-      },
-    };
-  }, [feedAvailable, nowIso, observationAgeMinutes, simulatedDelayMinutes, trip.leg1.trainNumber, travelDate]);
+  const liveLeg1Observation = areAllTrainIdentitiesReady
+    ? (liveObservationsByKey[`${leg1TrainNo}#${travelDate}`] ?? null)
+    : null;
+  const liveLeg2Observation = areAllTrainIdentitiesReady
+    ? (liveObservationsByKey[`${leg2TrainNo}#${travelDate}`] ?? null)
+    : null;
 
-  const liveLeg1Observation = liveObservationsByKey[`${trip.leg1.trainNumber}#${travelDate}`] ?? null;
-  const liveLeg2Observation = liveObservationsByKey[`${trip.leg2.trainNumber}#${travelDate}`] ?? null;
-
-  const leg1Observation = feedMode === 'live' ? liveLeg1Observation : demoLeg1Observation;
-  const leg2Observation = feedMode === 'live' ? liveLeg2Observation : null;
-
-  const evaluation = useMemo(
-    () => evaluateConnection(trip, leg1Observation, leg2Observation, { nowIso }),
-    [trip, leg1Observation, leg2Observation, nowIso]
-  );
+  const evaluation = useMemo(() => {
+    if (!trip) return null;
+    return evaluateConnection(trip, liveLeg1Observation, liveLeg2Observation, { nowIso });
+  }, [trip, liveLeg1Observation, liveLeg2Observation, nowIso]);
 
   const liveObservationsForFallbacks = useMemo(() => {
     const map = new Map<string, TrainObservation>();
-    if (feedMode !== 'live') return map;
     for (const [key, obs] of Object.entries(liveObservationsByKey)) {
-      if (key.endsWith(`#${trip.travelDate}`)) {
+      if (key.endsWith(`#${travelDate}`)) {
         map.set(obs.trainNumber, obs);
       }
     }
     return map;
-  }, [feedMode, liveObservationsByKey, trip.travelDate]);
+  }, [liveObservationsByKey, travelDate]);
 
-  const fallbackOptions = useMemo(
-    () =>
-      findFallbackServices({
-        interchangeStation: trip.interchange,
-        destinationStation: trip.destination,
-        travelDate: trip.travelDate,
-        earliestDepartureIso: evaluation.predictedLeg1Arrival.latestIso,
-        excludeTrainNumber: trip.leg2.trainNumber,
-        schedules:
-          staticFallbackSchedules.length > 0
-            ? staticFallbackSchedules
-            : DEMO_SCHEDULES,
-        liveObservationsByTrain: liveObservationsForFallbacks,
-      }),
-    [
-      trip,
-      evaluation.predictedLeg1Arrival.latestIso,
-      staticFallbackSchedules,
-      liveObservationsForFallbacks,
-    ]
-  );
+  const fallbackOptions = useMemo(() => {
+    if (!trip || !evaluation || staticFallbackSchedules.length === 0) return [];
+    return findFallbackServices({
+      interchangeStation: trip.interchange,
+      destinationStation: trip.destination,
+      travelDate: trip.travelDate,
+      earliestDepartureIso: evaluation.predictedLeg1Arrival.latestIso,
+      excludeTrainNumber: trip.leg2.trainNumber,
+      schedules: staticFallbackSchedules,
+      liveObservationsByTrain: liveObservationsForFallbacks,
+    });
+  }, [trip, evaluation, staticFallbackSchedules, liveObservationsForFallbacks]);
 
-  const experimentalCellEstimate: CellEstimate | null = useMemo(() => {
-    if (!journeyModeConsent) return null;
-    return {
-      estimatedStationCode: 'CNB-OUTER',
-      estimatedAt: nowIso,
-      confidenceLabel: 'experimental_low',
-      towerCount: 2,
-      disclaimer:
-        'Experimental cell-context estimate (requires validated tower dataset). Never shown as official railway status.',
-    };
-  }, [journeyModeConsent, nowIso]);
-
-  // Listen to browser online/offline transitions and reconcile queued edits
+  // Persist cached trip pack whenever live evaluation updates, or hydrate offline
   useEffect(() => {
-    const onOnline = async () => {
-      setIsOffline(false);
-      const pending = await listPendingMutations();
-      for (const item of pending) {
-        const ok = await reconcilePendingMutation(item);
-        if (ok) await clearPendingMutation(item.id);
-      }
-      setPendingSyncCount((await listPendingMutations()).length);
-    };
-    const onOffline = () => setIsOffline(true);
-
-    window.addEventListener('online', onOnline);
-    window.addEventListener('offline', onOffline);
-    return () => {
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('offline', onOffline);
-    };
-  }, []);
-
-  // Persist Offline Trip Pack whenever online evaluation updates
-  useEffect(() => {
-    if (isOffline) {
+    if (!trip) return;
+    if (isBrowserOffline) {
       loadJourneyPackOffline(trip.tripId).then((pack) => {
         if (pack) setCachedPack(pack);
       });
       return;
     }
+
+    if (!evaluation || lastConnectedAt === null) return;
 
     const pack: OfflineJourneyPack = {
       packVersion: '1.0.0',
@@ -720,20 +869,20 @@ export function App() {
       interchangeStation: interchangeMeta,
       latestEvaluation: evaluation,
       fallbackOptions,
-      timetableVersion: DEMO_TIMETABLE_VERSION,
+      timetableVersion: STATIC_CATALOG_VERSION,
     };
     setCachedPack(pack);
     void saveJourneyPackOffline(pack);
-  }, [isOffline, trip, interchangeMeta, evaluation, fallbackOptions]);
+  }, [isBrowserOffline, trip, interchangeMeta, evaluation, fallbackOptions, lastConnectedAt]);
 
   const handleEvaluateAlert = () => {
-    if (isEvaluatingAlert) return;
+    if (!trip || !activeEval || isEvaluatingAlert) return;
     setIsEvaluatingAlert(true);
     try {
       const decision = evaluateAlertPolicy(
         trip,
-        evaluation,
-        fallbackOptions,
+        activeEval,
+        activeFallbacks,
         previousAlert,
         { nowIso }
       );
@@ -742,8 +891,8 @@ export function App() {
       if (decision.shouldNotify) {
         setPreviousAlert({
           lastSentAtIso: nowIso,
-          lastRiskLevel: evaluation.riskLevel,
-          lastConservativeSlackMinutes: evaluation.conservativeSlackMinutes,
+          lastRiskLevel: activeEval.riskLevel,
+          lastConservativeSlackMinutes: activeEval.conservativeSlackMinutes,
         });
       }
     } finally {
@@ -751,197 +900,254 @@ export function App() {
     }
   };
 
-  const handleTransferMinutesChange = async (nextMinutes: number) => {
-    setMinTransferMinutes(nextMinutes);
-    const nextVer = deviceSyncVersion + 1;
-    setDeviceSyncVersion(nextVer);
-    if (isOffline) {
-      await enqueueOfflineMutation({
-        id: `mut-${Date.now()}`,
-        tripId: trip.tripId,
-        minTransferMinutes: nextMinutes,
-        alertThresholdMinutes,
-        deviceSyncVersion: nextVer,
-        queuedAtIso: new Date().toISOString(),
-      });
-      setPendingSyncCount((await listPendingMutations()).length);
-    }
-  };
-
-  const applyScenarioStep = (scenarioId: string, stepIndex: number) => {
-    const scenario = DEMO_SCENARIOS.find((s) => s.id === scenarioId);
-    if (!scenario) return;
-    const step = scenario.timeline[stepIndex];
-    if (!step) return;
-    setFeedMode('demo');
-    setLiveFeedError(null);
-    setOrigin(scenario.sampleTrip.origin);
-    setInterchange(scenario.sampleTrip.interchange);
-    setDestination(scenario.sampleTrip.destination);
-    setLeg1TrainNo(scenario.sampleTrip.leg1TrainNumber);
-    setLeg2TrainNo(scenario.sampleTrip.leg2TrainNumber);
-    setMinTransferMinutes(scenario.sampleTrip.minTransferMinutes);
-    setAlertThresholdMinutes(scenario.sampleTrip.alertThresholdMinutes);
-    setSimulatedDelayMinutes(step.leg1DelayMinutes);
-    setObservationAgeMinutes(step.offsetMinutesFromObservation);
-    setFeedAvailable(step.feedAvailable);
-    setActiveScenarioKey(`${scenarioId}:${step.step}`);
-    setActiveScenarioLabel(`${scenario.name} — Step ${step.step}: ${step.label}`);
-  };
-
-  const handleSaveThirdPartyConfig = () => {
-    const nextConfig: ThirdPartyFeedConfig = {
-      ...draftFeedConfig,
-      enabled: draftFeedConfig.endpointUrl.trim().length > 0,
-      endpointUrl: draftFeedConfig.endpointUrl.trim(),
-      apiKey: draftFeedConfig.apiKey.trim(),
-      providerName: draftFeedConfig.providerName.trim() || 'third_party_live_api',
-      rapidApiHost: draftFeedConfig.rapidApiHost.trim(),
-      trainParam: draftFeedConfig.trainParam.trim() || 'trainNumber',
-      dateParam: draftFeedConfig.dateParam.trim() || 'travelDate',
-      pollIntervalSeconds: Math.max(15, draftFeedConfig.pollIntervalSeconds || 60),
+  // Close right-side Alert Policy drawer on Escape
+  useEffect(() => {
+    if (!isAlertPanelOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsAlertPanelOpen(false);
+      }
     };
-    clearLiveApiCache();
-    saveThirdPartyConfig(nextConfig);
-    setThirdPartyConfig(nextConfig);
-    setDraftFeedConfig(nextConfig);
-    if (hasLiveFeedSource(nextConfig)) {
-      setFeedMode('live');
-      setActiveScenarioKey(null);
-      setActiveScenarioLabel('');
-      setLiveRefreshTick((t) => t + 1);
-    }
-  };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [isAlertPanelOpen]);
 
-  const handleManualLiveRefresh = () => {
-    clearLiveApiCache();
-    setLiveRefreshTick((t) => t + 1);
+  const handleToggleAlertPanel = () => {
+    const next = !isAlertPanelOpen;
+    setIsAlertPanelOpen(next);
+    if (next && trip && activeEval && hasLiveForTrip) {
+      handleEvaluateAlert();
+    }
   };
 
   const handleCheckFallbackLive = async (trainNumber: string) => {
-    if (checkingFallbackTrain || isOffline || !hasLiveFeedSource(thirdPartyConfig)) return;
+    if (checkingFallbackTrain || isBrowserOffline || !hasLiveFeedSource(liveConfig)) {
+      if (isBrowserOffline) setConnectionLost(true);
+      return;
+    }
     setCheckingFallbackTrain(trainNumber);
-    setLiveFeedError(null);
     try {
       const obs = await fetchLiveTrainObservation(
         { trainNumber, travelDate },
-        thirdPartyConfig,
+        liveConfig,
         { forceRefresh: true }
       );
-      if (obs) {
-        setLiveObservationsByKey((prev) => ({
-          ...prev,
-          [`${trainNumber}#${travelDate}`]: obs,
-        }));
-        setLiveClockIso(new Date().toISOString());
-      }
+      const connectedIso = new Date().toISOString();
+      setLastConnectedAt(connectedIso);
+      saveLastConnectedAt(connectedIso);
+      setNowTickMs(Date.parse(connectedIso));
+      setConnectionLost(false);
+      setLiveObservationsByKey((prev) => {
+        const merged = { ...prev, [`${trainNumber}#${travelDate}`]: obs };
+        saveCachedLiveObservations(merged);
+        return merged;
+      });
+      setLiveSnapshotsByKey(loadCachedLiveRouteSnapshots());
     } catch (err) {
-      setLiveFeedError(
-        err instanceof Error ? err.message : `Failed to fetch live status for ${trainNumber}`
-      );
+      console.error(`[TransferIQ Live API] Fallback ${trainNumber} fetch error:`, err);
+      if (err instanceof LiveFeedUnavailableError) {
+        const connectedIso = new Date().toISOString();
+        setIsBrowserOffline(false);
+        setConnectionLost(false);
+        setLastConnectedAt(connectedIso);
+        saveLastConnectedAt(connectedIso);
+        setNowTickMs(Date.parse(connectedIso));
+        return;
+      }
+      const hasInternet = await checkInternetConnectivity();
+      setIsBrowserOffline(!hasInternet);
+      setConnectionLost(true);
+      setDismissedConnectionToast(false);
+      if (!hasInternet) {
+        setDismissedOfflineToast(false);
+      }
     } finally {
       setCheckingFallbackTrain(null);
     }
   };
 
-  const handleClearThirdPartyConfig = () => {
-    clearLiveApiCache();
-    const reset = clearThirdPartyConfig();
-    setThirdPartyConfig(reset);
-    setDraftFeedConfig(reset);
-    setLiveFeedError(null);
-    if (!hasLiveFeedSource(reset)) {
-      setFeedMode('demo');
-    } else {
-      setLiveRefreshTick((t) => t + 1);
-    }
-  };
+  const activeEval =
+    isBrowserOffline && cachedPack && cachedPack.trip.tripId === trip?.tripId
+      ? cachedPack.latestEvaluation
+      : evaluation;
+  const activeFallbacks =
+    isBrowserOffline && cachedPack && cachedPack.trip.tripId === trip?.tripId
+      ? cachedPack.fallbackOptions
+      : fallbackOptions;
 
-  const activeEval = isOffline && cachedPack ? cachedPack.latestEvaluation : evaluation;
-  const activeFallbacks = isOffline && cachedPack ? cachedPack.fallbackOptions : fallbackOptions;
+  const hasLiveForTrip = Boolean(
+    areAllTrainIdentitiesReady &&
+      trip &&
+      activeEval &&
+      (activeEval.leg1ObservationState !== 'unavailable' ||
+        activeEval.leg2ObservationState !== 'unavailable' ||
+        (isBrowserOffline && cachedPack !== null && cachedPack.trip.tripId === trip.tripId))
+  );
 
-  const celebrationRef = useRef<CelebrationBurstHandle | null>(null);
-  const previousRiskLevelRef = useRef<RiskLevel>(activeEval.riskLevel);
-
-  useEffect(() => {
-    const prevRisk = previousRiskLevelRef.current;
-    const nextRisk = activeEval.riskLevel;
-    previousRiskLevelRef.current = nextRisk;
-
-    if (prevRisk !== 'SAFE' && nextRisk === 'SAFE') {
-      celebrationRef.current?.fire();
-    }
-  }, [activeEval.riskLevel]);
   const leg1ObservedDelay =
-    activeEval.leg1ObservationState === 'unavailable'
-      ? null
-      : diffMinutes(activeEval.predictedLeg1Arrival.expectedIso, trip.leg1.scheduledArrivalIso);
+    trip && activeEval && activeEval.leg1ObservationState !== 'unavailable'
+      ? diffMinutes(activeEval.predictedLeg1Arrival.expectedIso, trip.leg1.scheduledArrivalIso)
+      : null;
   const leg2ObservedDelay =
-    activeEval.leg2ObservationState === 'live/verified'
+    trip && activeEval && activeEval.leg2ObservationState === 'live/verified'
       ? diffMinutes(activeEval.leg2EffectiveDepartureIso, trip.leg2.scheduledDepartureIso)
       : null;
-  const toneClass = riskToneClass(activeEval.riskLevel);
-  const isConnectionThreatened =
-    activeEval.riskLevel === 'AT_RISK' || activeEval.riskLevel === 'MISSED_LIKELY';
 
-  const hasRouteConflict =
-    origin === interchange || interchange === destination || leg1TrainNo === leg2TrainNo;
+  // Yellow uncertainty state: data allows both on-time arrival or a slight delay until fresher updates
+  const isSlightlyUncertain = useMemo(() => {
+    if (!trip || !activeEval || !hasLiveForTrip) return false;
+    if (activeEval.riskLevel === 'MISSED_LIKELY') return false;
 
-  // Segmented gauge geometry over [-30m .. +60m]
-  const minScale = -30;
-  const maxScale = 60;
-  const zeroPct = toGaugePct(0, minScale, maxScale);
-  const thresholdPct = toGaugePct(trip.alertThresholdMinutes, minScale, maxScale);
-  const conservativePct = toGaugePct(activeEval.conservativeSlackMinutes, minScale, maxScale);
-  const optimisticPct = toGaugePct(activeEval.optimisticSlackMinutes, minScale, maxScale);
-  const bandLeft = Math.min(conservativePct, optimisticPct);
-  const bandWidth = Math.max(2, Math.abs(optimisticPct - conservativePct));
+    const hasMixedSlackWindow =
+      activeEval.optimisticSlackMinutes > trip.alertThresholdMinutes &&
+      activeEval.conservativeSlackMinutes <= trip.alertThresholdMinutes;
+    const hasUncertainObservation =
+      activeEval.leg1ObservationState === 'delayed/stale' ||
+      activeEval.leg1ObservationState === 'predicted' ||
+      activeEval.leg1Provenance.confidenceScore < 0.75;
+    const hasMinorReportedDelay =
+      leg1ObservedDelay !== null && leg1ObservedDelay > 0 && leg1ObservedDelay <= 15;
+
+    return (
+      activeEval.riskLevel === 'AT_RISK' ||
+      hasMixedSlackWindow ||
+      hasUncertainObservation ||
+      hasMinorReportedDelay
+    );
+  }, [trip, activeEval, hasLiveForTrip, leg1ObservedDelay]);
+
+  const toneClass = useMemo(() => {
+    if (!activeEval || !hasLiveForTrip) return 'is-info';
+    if (activeEval.riskLevel === 'MISSED_LIKELY') return 'is-danger';
+    if (isSlightlyUncertain) return 'is-warn';
+    if (activeEval.riskLevel === 'SAFE') return 'is-safe';
+    return 'is-info';
+  }, [activeEval, hasLiveForTrip, isSlightlyUncertain]);
+
+  const isConfirmedSafe = Boolean(
+    activeEval && hasLiveForTrip && activeEval.riskLevel === 'SAFE' && !isSlightlyUncertain
+  );
+
+  useEffect(() => {
+    if (!activeEval || !hasLiveForTrip) return;
+    if (isConfirmedSafe) {
+      if (lastVerdictStateRef.current === 'non_safe') {
+        celebrationRef.current?.fire();
+      }
+      lastVerdictStateRef.current = 'safe';
+    } else {
+      lastVerdictStateRef.current = 'non_safe';
+    }
+  }, [activeEval, hasLiveForTrip, isConfirmedSafe]);
+
+  const showConnectionPopup = (connectionLost || isBrowserOffline) && !dismissedConnectionToast;
+  const showOfflinePopup = isBrowserOffline && !dismissedOfflineToast;
+  const isConnectionThreatened = Boolean(
+    activeEval &&
+      hasLiveForTrip &&
+      (activeEval.riskLevel === 'AT_RISK' ||
+        activeEval.riskLevel === 'MISSED_LIKELY' ||
+        isSlightlyUncertain)
+  );
+
+  const handleReloadLive = () => {
+    if (!trip || !areAllTrainIdentitiesReady || isFetchingLive) return;
+    clearLiveApiCache();
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      setIsBrowserOffline(false);
+    }
+    setLiveRefreshTick((t) => t + 1);
+  };
+
+  const handleClearRoute = () => {
+    setOrigin('');
+    setInterchange('');
+    setDestination('');
+    setLeg1TrainNo('');
+    setLeg2TrainNo('');
+    setLeg1DepartureTime('');
+    setLeg2DepartureTime('');
+    setStaticLeg1Schedule(null);
+    setStaticLeg2Schedule(null);
+    setLeg1CorridorSchedules([]);
+    setStaticFallbackSchedules([]);
+  };
+
+  const liveLeg1Snapshot =
+    trip && areAllTrainIdentitiesReady
+      ? (liveSnapshotsByKey[`${trip.leg1.trainNumber}#${trip.travelDate}`] ?? null)
+      : null;
+  const liveLeg2Snapshot =
+    trip && areAllTrainIdentitiesReady
+      ? (liveSnapshotsByKey[`${trip.leg2.trainNumber}#${trip.travelDate}`] ?? null)
+      : null;
 
   const canSelectFallbackInList = (trainNumber: string) =>
     leg2TrainOptions.some((t) => t.trainNumber === trainNumber);
 
+  const lastConnectedText = formatLastConnectedLabel(lastConnectedAt, nowTickMs);
+
   return (
-    <div className="app-shell">
+    <div className={isAlertPanelOpen ? 'app-shell has-alert-drawer' : 'app-shell'}>
       <CelebrationBurst ref={celebrationRef} />
-      <header className="topbar">
+
+      {(showConnectionPopup || showOfflinePopup) && (
+        <div className="connection-toast-stack">
+          {showConnectionPopup && (
+            <div className="connection-toast" role="alert" aria-live="assertive">
+              <span>Database Connection Lost.</span>
+              <button
+                type="button"
+                className="toast-dismiss-btn"
+                aria-label="Dismiss database connection alert"
+                onClick={() => setDismissedConnectionToast(true)}
+              >
+                ×
+              </button>
+            </div>
+          )}
+          {showOfflinePopup && (
+            <div className="connection-toast" role="alert" aria-live="assertive">
+              <span>You are offline</span>
+              <button
+                type="button"
+                className="toast-dismiss-btn"
+                aria-label="Dismiss offline status alert"
+                onClick={() => setDismissedOfflineToast(true)}
+              >
+                ×
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="topbar-sticky-wrap">
+        <header className="topbar">
         <div className="brand">
           <div className="brand-row">
             <h1>TransferIQ</h1>
-            <span className="fog-stamp">FOG MODE</span>
-            <span className={isOffline ? 'badge badge-warning' : 'badge state-live'}>
-              {isOffline
-                ? 'Offline pack'
-                : feedMode === 'live' && hasLiveFeedSource(thirdPartyConfig)
-                  ? isFetchingLive
-                    ? 'Syncing live API...'
-                    : 'Live API connected'
-                  : 'Telemetry ready'}
+            <span
+              className={
+                isBrowserOffline || connectionLost ? 'badge badge-error' : 'badge state-live'
+              }
+            >
+              {isBrowserOffline
+                ? 'Offline'
+                : connectionLost
+                  ? 'Database lost'
+                  : isFetchingLive
+                    ? 'Syncing live…'
+                    : 'Live connected'}
+            </span>
+            <span className="last-connected-pill tabular-nums" aria-live="polite">
+              {lastConnectedText}
             </span>
           </div>
-          <p>
-            Rail interchange risk board and offline journey packs (
-            {feedMode === 'live' && hasLiveFeedSource(thirdPartyConfig)
-              ? thirdPartyConfig.endpointUrl.trim()
-                ? thirdPartyConfig.providerName
-                : 'backend live API'
-              : fullCatalog
-                ? 'DataMeet static catalog'
-                : 'loading static catalog'}
-            )
-          </p>
+          <p>Live train connection status and interchange slack monitor</p>
         </div>
+
         <div className="controls-row">
-          {feedMode === 'live' && hasLiveFeedSource(thirdPartyConfig) && !isOffline && (
-            <button
-              type="button"
-              className="btn-toolbar"
-              disabled={isFetchingLive}
-              aria-busy={isFetchingLive}
-              onClick={handleManualLiveRefresh}
-            >
-              {isFetchingLive ? 'Refreshing...' : 'Refresh live'}
-            </button>
-          )}
           <button
             type="button"
             className="btn-toolbar"
@@ -950,7 +1156,17 @@ export function App() {
             onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
           >
             {theme === 'dark' ? (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
                 <circle cx="12" cy="12" r="4" />
                 <path d="M12 2v2" />
                 <path d="M12 20v2" />
@@ -962,55 +1178,38 @@ export function App() {
                 <path d="m19.07 4.93-1.41 1.41" />
               </svg>
             ) : (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
                 <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
               </svg>
             )}
             <span>{theme === 'dark' ? 'Light theme' : 'Dark theme'}</span>
           </button>
+
           <button
             type="button"
             className="btn-toolbar"
-            aria-pressed={isOffline}
-            onClick={() => setIsOffline((v) => !v)}
+            aria-expanded={isAlertPanelOpen}
+            aria-controls="alert-policy-panel"
+            aria-pressed={isAlertPanelOpen}
+            onClick={handleToggleAlertPanel}
           >
-            {isOffline ? 'Switch to online' : 'Simulate offline'}
-          </button>
-          <button
-            type="button"
-            className="btn-toolbar"
-            aria-expanded={isSimulatorOpen}
-            aria-controls="demo-simulator-panel"
-            onClick={() => setIsSimulatorOpen((v) => !v)}
-          >
-            {isSimulatorOpen ? 'Hide simulator' : 'Demo simulator'}
-          </button>
-          <button
-            type="button"
-            className="btn-toolbar"
-            disabled={isEvaluatingAlert}
-            aria-busy={isEvaluatingAlert}
-            onClick={handleEvaluateAlert}
-          >
-            {isEvaluatingAlert ? 'Checking policy...' : 'Check alert policy'}
+            Check alert policy
           </button>
         </div>
-      </header>
+        </header>
+      </div>
 
       <main className="main-stack">
-        {isOffline && (
-          <div className="banner offline" role="status" aria-live="polite">
-            <div>
-              <strong>Offline mode active.</strong> Showing cached trip pack (saved{' '}
-              <span className="tabular-nums">
-                {cachedPack ? new Date(cachedPack.generatedAt).toLocaleTimeString() : 'locally'}
-              </span>
-              , timetable {DEMO_TIMETABLE_VERSION}). Pending edits queued:{' '}
-              <strong className="tabular-nums">{pendingSyncCount}</strong>.
-            </div>
-          </div>
-        )}
-
         {catalogError && (
           <div className="banner banner-error" role="alert">
             <span>{catalogError}</span>
@@ -1021,491 +1220,31 @@ export function App() {
               aria-busy={isLoadingCatalog}
               onClick={() => void loadStaticCatalogWithFeedback()}
             >
-              {isLoadingCatalog ? 'Retrying...' : 'Retry load'}
+              {isLoadingCatalog ? 'Retrying…' : 'Retry catalog'}
             </button>
           </div>
         )}
 
-        {liveFeedError && feedMode === 'live' && !isOffline && (
-          <div className="banner banner-error" role="alert">
-            <span>
-              Live API warning ({liveFeedError}). Board fell back safely to Timetable-Only evaluation where status is unavailable.
-            </span>
-            <button
-              type="button"
-              className="btn-secondary"
-              disabled={isFetchingLive}
-              aria-busy={isFetchingLive}
-              onClick={handleManualLiveRefresh}
-            >
-              {isFetchingLive ? 'Retrying...' : 'Retry live feed'}
-            </button>
-          </div>
-        )}
-
-        {isSimulatorOpen && (
-          <section
-            id="demo-simulator-panel"
-            className="card simulator-panel"
-            aria-labelledby="simulator-heading"
-          >
-            <div className="card-header-strip">
-              <h2 id="simulator-heading">Live Feed, Simulator &amp; Static Catalog</h2>
-              <span className="badge state-unavailable">
-                {feedMode === 'live' && hasLiveFeedSource(thirdPartyConfig)
-                  ? `Live: ${thirdPartyConfig.endpointUrl.trim() ? thirdPartyConfig.providerName : 'Backend API'}`
-                  : staticLoadStatus || 'DataMeet CC0 catalog'}
-              </span>
-            </div>
-
-            <div className="controls-row" style={{ marginBottom: 'var(--space-3)' }}>
-              <button
-                type="button"
-                aria-pressed={feedMode === 'demo'}
-                onClick={() => {
-                  setFeedMode('demo');
-                  setLiveFeedError(null);
-                }}
-              >
-                Demo simulator mode
-              </button>
-              <button
-                type="button"
-                aria-pressed={feedMode === 'live'}
-                disabled={!hasLiveFeedSource(thirdPartyConfig)}
-                onClick={() => {
-                  setFeedMode('live');
-                  setActiveScenarioKey(null);
-                  setActiveScenarioLabel('');
-                  setLiveRefreshTick((t) => t + 1);
-                }}
-              >
-                3rd-party live API mode
-              </button>
-            </div>
-
-            <div className="field-group">
-              <div className="group-legend">3rd-Party Live Train Status API</div>
-              <div className="field-grid">
-                <label>
-                  API Endpoint URL (supports &#123;trainNumber&#125; / &#123;travelDate&#125;)
-                  <input
-                    type="url"
-                    value={draftFeedConfig.endpointUrl}
-                    onChange={(e) =>
-                      setDraftFeedConfig((prev) => ({ ...prev, endpointUrl: e.target.value }))
-                    }
-                    placeholder="https://api.example.com/v1/trains/status"
-                  />
-                </label>
-
-                <label>
-                  API Key (stored locally in browser; use backend env in production)
-                  <input
-                    type="password"
-                    value={draftFeedConfig.apiKey}
-                    onChange={(e) =>
-                      setDraftFeedConfig((prev) => ({ ...prev, apiKey: e.target.value }))
-                    }
-                    placeholder="Optional if auth mode is None"
-                  />
-                </label>
-
-                <label>
-                  Auth Header Mode
-                  <select
-                    value={draftFeedConfig.authMode}
-                    onChange={(e) =>
-                      setDraftFeedConfig((prev) => ({
-                        ...prev,
-                        authMode: e.target.value as ThirdPartyAuthMode,
-                      }))
-                    }
-                  >
-                    <option value="bearer">Authorization: Bearer &lt;key&gt;</option>
-                    <option value="x-rapidapi-key">x-rapidapi-key</option>
-                    <option value="x-api-key">x-api-key</option>
-                    <option value="query">Query parameter (?apikey=...)</option>
-                    <option value="none">None / Public or proxy URL</option>
-                  </select>
-                </label>
-
-                <label>
-                  Provider Label
-                  <input
-                    type="text"
-                    value={draftFeedConfig.providerName}
-                    onChange={(e) =>
-                      setDraftFeedConfig((prev) => ({ ...prev, providerName: e.target.value }))
-                    }
-                    placeholder="e.g. rapidapi_irctc"
-                  />
-                </label>
-
-                {draftFeedConfig.authMode === 'x-rapidapi-key' && (
-                  <label>
-                    RapidAPI Host Header
-                    <input
-                      type="text"
-                      value={draftFeedConfig.rapidApiHost}
-                      onChange={(e) =>
-                        setDraftFeedConfig((prev) => ({ ...prev, rapidApiHost: e.target.value }))
-                      }
-                      placeholder="irctc1.p.rapidapi.com"
-                    />
-                  </label>
-                )}
-
-                <label>
-                  Auto-Poll Interval (sec)
-                  <input
-                    type="number"
-                    min={15}
-                    max={600}
-                    value={draftFeedConfig.pollIntervalSeconds}
-                    onChange={(e) =>
-                      setDraftFeedConfig((prev) => ({
-                        ...prev,
-                        pollIntervalSeconds: clampInt(e.target.value, 15, 600, 60),
-                      }))
-                    }
-                  />
-                </label>
-              </div>
-              <div className="controls-row" style={{ marginTop: 'var(--space-3)' }}>
-                <button
-                  type="button"
-                  className="btn-primary"
-                  disabled={!draftFeedConfig.endpointUrl.trim()}
-                  onClick={handleSaveThirdPartyConfig}
-                >
-                  Apply &amp; Fetch Live
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={handleClearThirdPartyConfig}
-                >
-                  Reset API Config
-                </button>
-              </div>
-              {isRemoteApiConfigured() && (
-                <p className="helper-text" style={{ marginTop: 'var(--space-2)' }}>
-                  Backend HTTP API detected via VITE_API_BASE_URL — Live API mode automatically queries /trains/status when no custom direct URL is entered.
-                </p>
-              )}
-            </div>
-
-            <div className="field-group">
-              <div className="group-legend">Replay Scenarios</div>
-              <div className="controls-row">
-                {DEMO_SCENARIOS[0].timeline.map((s, idx) => {
-                  const key = `${DEMO_SCENARIOS[0].id}:${s.step}`;
-                  return (
-                    <button
-                      type="button"
-                      key={key}
-                      aria-pressed={activeScenarioKey === key}
-                      onClick={() => applyScenarioStep(DEMO_SCENARIOS[0].id, idx)}
-                    >
-                      Fog step {s.step} (+{s.leg1DelayMinutes}m)
-                    </button>
-                  );
-                })}
-                {DEMO_SCENARIOS[1].timeline.map((s, idx) => {
-                  const key = `${DEMO_SCENARIOS[1].id}:${s.step}`;
-                  return (
-                    <button
-                      type="button"
-                      key={key}
-                      aria-pressed={activeScenarioKey === key}
-                      onClick={() => applyScenarioStep(DEMO_SCENARIOS[1].id, idx)}
-                    >
-                      Outage step {s.step} ({s.feedAvailable ? `${s.offsetMinutesFromObservation}m old` : 'no feed'})
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  className="btn-toolbar"
-                  onClick={() => celebrationRef.current?.fire()}
-                >
-                  Test celebration
-                </button>
-              </div>
-              {activeScenarioLabel && (
-                <p className="simulator-caption">{activeScenarioLabel}</p>
-              )}
-            </div>
-
-            <div className="field-group">
-              <div className="group-legend">Live Feed Injection Overrides</div>
-              <div className="field-grid">
-                <label>
-                  Simulated Leg 1 Delay (min)
-                  <input
-                    type="number"
-                    min={0}
-                    max={240}
-                    value={simulatedDelayMinutes}
-                    onChange={(e) =>
-                      setSimulatedDelayMinutes(clampInt(e.target.value, 0, 240, simulatedDelayMinutes))
-                    }
-                  />
-                </label>
-                <label>
-                  Observation Age (min)
-                  <input
-                    type="number"
-                    min={0}
-                    max={120}
-                    value={observationAgeMinutes}
-                    onChange={(e) =>
-                      setObservationAgeMinutes(clampInt(e.target.value, 0, 120, observationAgeMinutes))
-                    }
-                  />
-                </label>
-              </div>
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={feedAvailable}
-                  onChange={(e) => setFeedAvailable(e.target.checked)}
-                />
-                Live or demo feed available
-              </label>
-            </div>
-          </section>
-        )}
-
-        {/* Hero Boarding-Pass Verdict Ticket */}
-        <section className={`card card-hero ${toneClass}`} aria-labelledby="risk-panel-heading">
-          <div className="ticket-top-strip">
-            <h2 id="risk-panel-heading">Connection Verdict</h2>
-            <div className="controls-row">
-              <span className={`badge badge-${activeEval.riskLevel}`}>
-                {formatRiskLabel(activeEval.riskLevel)} ({activeEval.riskLevel})
-              </span>
-              <span className={stateBadgeClass(activeEval.leg1ObservationState)}>
-                Leg 1: {formatDataStateLabel(activeEval.leg1ObservationState)}
-              </span>
-              <span className={stateBadgeClass(activeEval.leg2ObservationState)}>
-                Leg 2: {formatDataStateLabel(activeEval.leg2ObservationState)}
-              </span>
-              <span className="badge state-unavailable">
-                {activeEval.transferTimeSource === 'user_configurable_estimate'
-                  ? 'User estimate'
-                  : 'Verified transfer'}
-              </span>
-            </div>
-          </div>
-
-          <div className="ticket-perforation" aria-hidden="true" />
-
-          <div className="ticket-hero-body">
-            <div className="hero-top-grid">
-              <div className={`verdict-color-block ${toneClass}`}>
-                <span className="verdict-kicker">Conservative Transfer Slack</span>
-                <div className="hero-slack-row" aria-live="polite">
-                  <span className="hero-slack-number tabular-nums">
-                    {formatDurationMinutes(activeEval.conservativeSlackMinutes, { shortUnit: false })}
-                  </span>
-                  <span className="verdict-sub">
-                    {activeEval.conservativeSlackMinutes < 0
-                      ? `Short by ${formatDurationMinutes(Math.abs(activeEval.conservativeSlackMinutes))} under worst-case arrival`
-                      : `Optimistic margin up to ${formatDurationMinutes(activeEval.optimisticSlackMinutes)}`}
-                  </span>
-                </div>
-              </div>
-
-              <div className="hero-timing-pills">
-                <div className="metric-box">
-                  <div className="label">Predicted Leg 1 Arrival</div>
-                  <div className="value tabular-nums">
-                    {formatIstTime(activeEval.predictedLeg1Arrival.earliestIso)} –{' '}
-                    {formatIstTime(activeEval.predictedLeg1Arrival.latestIso)}
-                  </div>
-                </div>
-                <div className="metric-box">
-                  <div className="label">Leg 2 Departure</div>
-                  <div className="value tabular-nums">
-                    {formatIstTime(activeEval.leg2EffectiveDepartureIso)}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Connected Rail Schematic */}
-            <div className="rail-schematic" aria-label="Two-leg rail connection schematic">
-              <div className="rail-node">
-                <div className="rail-node-head">
-                  <span className="rail-dot" aria-hidden="true" />
-                  <span className="rail-station-code">{trip.origin}</span>
-                </div>
-                <span className="rail-node-meta tabular-nums">
-                  Dep {formatIstTime(trip.leg1.scheduledDepartureIso)}
-                </span>
-              </div>
-
-              <div className="rail-leg">
-                <div className="rail-leg-info tabular-nums">
-                  <strong>Train {trip.leg1.trainNumber}</strong>
-                  {leg1ObservedDelay !== null ? (
-                    <span
-                      className={
-                        leg1ObservedDelay > 0
-                          ? 'delay-tilt-tag'
-                          : 'delay-tilt-tag is-ontime'
-                      }
-                    >
-                      {leg1ObservedDelay > 0
-                        ? formatDurationMinutes(leg1ObservedDelay, { signed: true })
-                        : 'ON TIME'}
-                    </span>
-                  ) : (
-                    <span className="badge state-unavailable">Schedule only</span>
-                  )}
-                </div>
-                <span className="muted tabular-nums">
-                  Est. arr {formatIstTime(activeEval.predictedLeg1Arrival.earliestIso)} –{' '}
-                  {formatIstTime(activeEval.predictedLeg1Arrival.latestIso)}
-                </span>
-              </div>
-
-              <div className="rail-node">
-                <div className="rail-node-head">
-                  <span className="rail-dot is-hub" aria-hidden="true" />
-                  <span className="rail-station-code">{trip.interchange}</span>
-                </div>
-                <span className="rail-node-meta tabular-nums">
-                  {activeEval.minimumTransferMinutes}m walk + {activeEval.boardingCutoffMinutes}m cutoff
-                  {trip.leg1.platform || trip.leg2.platform
-                    ? ` (PF ${trip.leg1.platform ?? 'TBD'} to PF ${trip.leg2.platform ?? 'TBD'})`
-                    : ''}
-                </span>
-              </div>
-
-              <div className="rail-leg is-dashed">
-                <div className="rail-leg-info tabular-nums">
-                  <strong>Train {trip.leg2.trainNumber}</strong>
-                  <span className="badge state-unavailable">
-                    Dep {formatIstTime(activeEval.leg2EffectiveDepartureIso)}
-                  </span>
-                  {leg2ObservedDelay !== null && leg2ObservedDelay > 0 && (
-                    <span className="delay-tilt-tag">
-                      {formatDurationMinutes(leg2ObservedDelay, { signed: true })}
-                    </span>
-                  )}
-                </div>
-                <span className="muted tabular-nums">Date {trip.travelDate}</span>
-              </div>
-
-              <div className="rail-node">
-                <div className="rail-node-head">
-                  <span className="rail-dot" aria-hidden="true" />
-                  <span className="rail-station-code">{trip.destination}</span>
-                </div>
-                <span className="rail-node-meta tabular-nums">
-                  Arr {formatIstTime(trip.leg2.scheduledArrivalIso)}
-                </span>
-              </div>
-            </div>
-
-            {/* Chunky Segmented Margin Gauge */}
-            <div className="margin-gauge" aria-live="polite">
-              <div className="margin-gauge-head">
-                <span>
-                  Margin gauge: conservative{' '}
-                  <strong className="tabular-nums">
-                    {formatDurationMinutes(activeEval.conservativeSlackMinutes)}
-                  </strong>{' '}
-                  vs threshold{' '}
-                  <strong className="tabular-nums">
-                    {formatDurationMinutes(trip.alertThresholdMinutes)}
-                  </strong>
-                </span>
-                <span className="tabular-nums">
-                  Scale {minScale}m to +{maxScale}m
-                </span>
-              </div>
-              <div className="gauge-track-wrap">
-                <div className="gauge-zones" aria-hidden="true">
-                  <div className="gauge-zone-missed" style={{ width: `${zeroPct}%` }} />
-                  <div
-                    className="gauge-zone-risk"
-                    style={{ width: `${Math.max(0, thresholdPct - zeroPct)}%` }}
-                  />
-                  <div
-                    className="gauge-zone-safe"
-                    style={{ width: `${Math.max(0, 100 - thresholdPct)}%` }}
-                  />
-                </div>
-                <div
-                  className="gauge-uncertainty-band"
-                  style={{ left: `${bandLeft}%`, width: `${bandWidth}%` }}
-                  aria-hidden="true"
-                />
-                <div
-                  className="gauge-threshold-pin"
-                  style={{ left: `${thresholdPct}%` }}
-                  title={`Alert threshold: ${trip.alertThresholdMinutes}m`}
-                  aria-hidden="true"
-                />
-                <div
-                  className="gauge-slack-marker"
-                  style={{ left: `${conservativePct}%` }}
-                  title={`Conservative slack: ${formatDurationMinutes(activeEval.conservativeSlackMinutes)}`}
-                  aria-hidden="true"
-                />
-              </div>
-              <div className="gauge-scale-labels tabular-nums">
-                <span>Missed (&lt; 0m)</span>
-                <span>At Risk (0–{trip.alertThresholdMinutes}m)</span>
-                <span>Safe (&gt; {trip.alertThresholdMinutes}m)</span>
-              </div>
-            </div>
-
-            {/* Compact Monospace Metadata Footer */}
-            <div className="telemetry-footer">
-              <p className="telemetry-explanation" aria-live="polite">
-                {activeEval.explanation}
-              </p>
-              <div className="telemetry-meta tabular-nums">
-                <span>
-                  LEG 1 SRC: <code>{activeEval.leg1Provenance.provider}</code> ({activeEval.leg1Provenance.providerClass})
-                </span>
-                <span>
-                  LEG 2 SRC: <code>{activeEval.leg2Provenance.provider}</code> ({formatDataStateLabel(activeEval.leg2ObservationState)})
-                </span>
-                <span>
-                  OBS:{' '}
-                  {activeEval.leg1Provenance.observationTime
-                    ? formatIstTime(activeEval.leg1Provenance.observationTime)
-                    : 'N/A'}
-                </span>
-                <span>FETCH: {formatIstTime(activeEval.leg1Provenance.retrievalTime)}</span>
-                <span>CONF: {Math.round(activeEval.leg1Provenance.confidenceScore * 100)}%</span>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <div className="banner advisory">
-          <span>
-            <span className="caution-tag">Advisory</span>
-            {ADVISORY_DISCLAIMER}
-          </span>
-        </div>
-
-        {/* Balanced 2-Column Cockpit Workspace */}
-        <div className="workspace-grid">
+        {/* Balanced Cockpit Top Row (Two-Leg Trip Builder | Fallbacks | Optional Alert Policy) */}
+        <div className={isAlertPanelOpen ? 'workspace-grid is-drawer-open' : 'workspace-grid'}>
           {/* Left Column: Two-Leg Trip Builder */}
           <section className="card" aria-labelledby="trip-builder-heading">
             <div className="card-header-strip">
               <h2 id="trip-builder-heading">Two-Leg Trip Builder</h2>
-              <span className="badge state-unavailable tabular-nums">
-                {fullCatalog ? `${fullCatalog.stations.length.toLocaleString()} stations` : 'Loading catalog...'}
-              </span>
+              <div className="controls-row">
+                {(origin || interchange || destination || leg1TrainNo || leg2TrainNo) && (
+                  <button
+                    type="button"
+                    className="btn-toolbar"
+                    onClick={handleClearRoute}
+                  >
+                    Clear route
+                  </button>
+                )}
+                <span className="badge state-unavailable tabular-nums">
+                  {fullCatalog ? `${fullCatalog.stations.length.toLocaleString()} stations` : 'Loading catalog…'}
+                </span>
+              </div>
             </div>
 
             {isLoadingCatalog || isLoadingShards ? (
@@ -1515,8 +1254,8 @@ export function App() {
                 <div className="skeleton skeleton-line" />
                 <p className="helper-text">
                   {isLoadingCatalog
-                    ? 'Loading 8,967 stations and 5,208 train records...'
-                    : 'Loading corridor schedule shards...'}
+                    ? 'Loading 8,967 stations and 5,208 train records…'
+                    : 'Loading corridor schedule shards…'}
                 </p>
               </div>
             ) : null}
@@ -1537,8 +1276,11 @@ export function App() {
                   label="Origin"
                   value={origin}
                   stations={availableStations}
-                  invalid={origin === interchange}
-                  placeholder="Type code or name (e.g. NDLS)"
+                  invalid={Boolean(
+                    (origin && interchange && origin === interchange) ||
+                      (origin && destination && origin === destination)
+                  )}
+                  placeholder="Type code or name (e.g. NDLS)…"
                   onChange={setOrigin}
                 />
 
@@ -1547,8 +1289,11 @@ export function App() {
                   label="Interchange"
                   value={interchange}
                   stations={availableStations}
-                  invalid={origin === interchange || interchange === destination}
-                  placeholder="Type code or name (e.g. CNB)"
+                  invalid={Boolean(
+                    (origin && interchange && origin === interchange) ||
+                      (interchange && destination && interchange === destination)
+                  )}
+                  placeholder="Type code or name (e.g. CNB)…"
                   onChange={setInterchange}
                 />
 
@@ -1557,8 +1302,11 @@ export function App() {
                   label="Destination"
                   value={destination}
                   stations={availableStations}
-                  invalid={interchange === destination}
-                  placeholder="Type code or name (e.g. LKO)"
+                  invalid={Boolean(
+                    (interchange && destination && interchange === destination) ||
+                      (origin && destination && origin === destination)
+                  )}
+                  placeholder="Type code or name (e.g. LKO)…"
                   onChange={setDestination}
                 />
 
@@ -1688,81 +1436,76 @@ export function App() {
             <div className="field-group">
               <div className="group-legend">Selected Trains</div>
               <div className="field-grid">
-                <label>
-                  Leg 1 Train
-                  <select
-                    value={leg1TrainNo}
-                    disabled={isLoadingShards}
-                    aria-invalid={leg1TrainNo === leg2TrainNo}
-                    onChange={(e) => setLeg1TrainNo(e.target.value)}
-                  >
-                    {leg1TrainOptions.map((t) => (
-                      <option key={t.trainNumber} value={t.trainNumber}>
-                        {t.trainNumber} — {t.trainName}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label>
-                  Leg 2 Train
-                  <select
-                    value={leg2TrainNo}
-                    disabled={isLoadingShards}
-                    aria-invalid={leg1TrainNo === leg2TrainNo}
-                    onChange={(e) => setLeg2TrainNo(e.target.value)}
-                  >
-                    {leg2TrainOptions.map((t) => (
-                      <option key={t.trainNumber} value={t.trainNumber}>
-                        {t.trainNumber} — {t.trainName}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-            </div>
-
-            <div className="field-group">
-              <div className="group-legend">Transfer Allowance &amp; Alert Rules</div>
-              <div className="field-grid">
-                <label>
-                  Min Transfer (min) [{trip.transferTimeSource === 'user_configurable_estimate' ? 'User Estimate' : 'Verified'}]
-                  <input
-                    type="number"
-                    min={5}
-                    max={90}
-                    value={minTransferMinutes}
-                    onChange={(e) =>
-                      void handleTransferMinutesChange(
-                        clampInt(e.target.value, 5, 90, minTransferMinutes)
-                      )
-                    }
-                  />
-                </label>
-
-                <label>
-                  Alert Threshold Slack (min)
-                  <input
-                    type="number"
-                    min={0}
-                    max={60}
-                    value={alertThresholdMinutes}
-                    onChange={(e) =>
-                      setAlertThresholdMinutes(
-                        clampInt(e.target.value, 0, 60, alertThresholdMinutes)
-                      )
-                    }
-                  />
-                </label>
-              </div>
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={quietHoursEnabled}
-                  onChange={(e) => setQuietHoursEnabled(e.target.checked)}
+                <SearchableCombobox
+                  id="leg1-train"
+                  label="Leg 1 Train Number"
+                  value={leg1TrainNo}
+                  options={leg1TrainComboboxOptions}
+                  disabled={isLoadingShards || leg1TrainOptions.length === 0}
+                  invalid={Boolean(leg1TrainNo && leg2TrainNo && leg1TrainNo === leg2TrainNo)}
+                  itemNoun="train"
+                  placeholder={
+                    !origin || !interchange || origin === interchange
+                      ? 'Select Origin & Interchange first'
+                      : isLoadingShards
+                        ? 'Loading forward trains…'
+                        : leg1TrainOptions.length === 0
+                          ? `No forward trains from ${origin} to ${interchange}`
+                          : 'Type train no. or name (e.g. 12004)…'
+                  }
+                  onChange={setLeg1TrainNo}
                 />
-                Quiet hours (23:00–06:00 IST, critical missed-connection override enabled)
-              </label>
+
+                <SearchableCombobox
+                  id="leg2-train"
+                  label="Leg 2 Train Number"
+                  value={leg2TrainNo}
+                  options={leg2TrainComboboxOptions}
+                  disabled={isLoadingShards || leg2TrainOptions.length === 0}
+                  invalid={Boolean(leg1TrainNo && leg2TrainNo && leg1TrainNo === leg2TrainNo)}
+                  itemNoun="train"
+                  placeholder={
+                    !interchange || !destination || interchange === destination
+                      ? 'Select Interchange & Destination first'
+                      : isLoadingShards
+                        ? 'Loading forward trains…'
+                        : leg2TrainOptions.length === 0
+                          ? `No forward trains from ${interchange} to ${destination}`
+                          : 'Type train no. or name (e.g. 12420)…'
+                  }
+                  onChange={setLeg2TrainNo}
+                />
+
+                <label>
+                  Leg 1 Departure Time (IST)
+                  <input
+                    type="time"
+                    name="leg1DepartureTime"
+                    value={leg1DepartureTime}
+                    onChange={(e) => setLeg1DepartureTime(e.target.value)}
+                  />
+                  {formatInputDepartureWithDate(leg1DepartureTime, travelDate, staticLeg1Schedule, origin) && (
+                    <span className="helper-text tabular-nums">
+                      {formatInputDepartureWithDate(leg1DepartureTime, travelDate, staticLeg1Schedule, origin)}
+                    </span>
+                  )}
+                </label>
+
+                <label>
+                  Leg 2 Departure Time (IST)
+                  <input
+                    type="time"
+                    name="leg2DepartureTime"
+                    value={leg2DepartureTime}
+                    onChange={(e) => setLeg2DepartureTime(e.target.value)}
+                  />
+                  {formatInputDepartureWithDate(leg2DepartureTime, travelDate, staticLeg2Schedule, interchange) && (
+                    <span className="helper-text tabular-nums">
+                      {formatInputDepartureWithDate(leg2DepartureTime, travelDate, staticLeg2Schedule, interchange)}
+                    </span>
+                  )}
+                </label>
+              </div>
             </div>
           </section>
 
@@ -1770,26 +1513,45 @@ export function App() {
           <div className="fallback-column">
             <section className="card fallback-card" aria-labelledby="fallbacks-heading">
               <div className="card-header-strip">
-                <h2 id="fallbacks-heading">Fallback Services from {trip.interchange}</h2>
+                <h2 id="fallbacks-heading">Fallback Services from {interchange || 'Interchange'}</h2>
                 <span className="badge state-unavailable tabular-nums">
                   {activeFallbacks.length} options
                 </span>
               </div>
 
               <div className="fallback-scroll-area">
-                {isLoadingShards ? (
+                {isLoadingShards || isLoadingCatalog ? (
                   <div className="skeleton-card" aria-busy="true">
                     <div className="skeleton skeleton-line short" />
                     <div className="skeleton skeleton-line" />
+                  </div>
+                ) : !trip || !activeEval ? (
+                  <div className="empty-state">
+                    <p>
+                      Select Origin, Interchange, Destination, and trains in Two-Leg Trip Builder to see fallback options.
+                    </p>
+                  </div>
+                ) : !hasLiveForTrip ? (
+                  <div className="empty-state">
+                    <p>
+                      {!areAllTrainIdentitiesReady
+                        ? 'Enter all train numbers, stations, and departure times in Two-Leg Trip Builder to start fetching live data.'
+                        : (
+                          <>
+                            Waiting for live telemetry before ranking fallback trains from{' '}
+                            <strong>{interchange}</strong> to <strong>{destination}</strong>.
+                          </>
+                        )}
+                    </p>
                   </div>
                 ) : activeFallbacks.length === 0 ? (
                   <div className="empty-state">
                     <p>
                       No later services from <strong>{trip.interchange}</strong> to{' '}
-                      <strong>{trip.destination}</strong> were found in the currently loaded timetable.
+                      <strong>{trip.destination}</strong> were found in the loaded timetable.
                     </p>
                     <p className="helper-text">
-                      Try adjusting your interchange station, travel date, or opening the Demo simulator to reduce simulated Leg 1 delay.
+                      Try adjusting your interchange station or travel date.
                     </p>
                   </div>
                 ) : (
@@ -1841,10 +1603,13 @@ export function App() {
                       </div>
 
                       <div className="ticket-foot">
-                        <span className="helper-text">{fb.provenanceNote}</span>
-                        {feedMode === 'live' &&
-                          !isOffline &&
-                          hasLiveFeedSource(thirdPartyConfig) &&
+                        <span className="helper-text">
+                          {fb.liveStatusAvailable
+                            ? 'Updated from live rail status'
+                            : 'Scheduled timetable time; live status not yet fetched'}
+                        </span>
+                        {!isBrowserOffline &&
+                          hasLiveFeedSource(liveConfig) &&
                           !fb.liveStatusAvailable && (
                             <button
                               type="button"
@@ -1854,7 +1619,7 @@ export function App() {
                               onClick={() => void handleCheckFallbackLive(fb.trainNumber)}
                             >
                               {checkingFallbackTrain === fb.trainNumber
-                                ? 'Checking...'
+                                ? 'Checking…'
                                 : 'Check live'}
                             </button>
                           )}
@@ -1865,87 +1630,379 @@ export function App() {
               </div>
             </section>
           </div>
+
+          {isAlertPanelOpen && (
+            <aside
+              id="alert-policy-panel"
+              className="alert-drawer"
+              aria-labelledby="alerts-heading"
+            >
+              <section className="card alerts-card">
+                <div className="card-header-strip">
+                  <h2 id="alerts-heading">Alert Policy</h2>
+                  <div className="controls-row">
+                    {alertHistory.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn-toolbar"
+                        onClick={() => {
+                          setAlertHistory([]);
+                          setPreviousAlert(null);
+                        }}
+                      >
+                        Clear
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn-ghost drawer-close-btn"
+                      aria-label="Close alert policy panel"
+                      onClick={() => setIsAlertPanelOpen(false)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+
+                <div className="alerts-scroll-area">
+                  <div className="policy-rules-summary tabular-nums">
+                    <div>
+                      <span className="detail-k">Threshold</span>
+                      <span className="detail-v">{alertThresholdMinutes}m slack</span>
+                    </div>
+                    <div>
+                      <span className="detail-k">Min Transfer</span>
+                      <span className="detail-v">{minTransferMinutes}m</span>
+                    </div>
+                    <div>
+                      <span className="detail-k">Quiet Hours</span>
+                      <span className="detail-v">{quietHoursEnabled ? '23:00–06:00' : 'Off'}</span>
+                    </div>
+                  </div>
+
+                  <div style={{ marginBottom: 'var(--space-3)' }}>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      style={{ width: '100%' }}
+                      disabled={isEvaluatingAlert || !trip || !activeEval || !hasLiveForTrip}
+                      aria-busy={isEvaluatingAlert}
+                      onClick={handleEvaluateAlert}
+                    >
+                      {isEvaluatingAlert ? 'Checking policy…' : 'Evaluate alert policy'}
+                    </button>
+                    {(!trip || !hasLiveForTrip) && (
+                      <p className="helper-text" style={{ marginTop: 'var(--space-2)' }}>
+                        Select a journey route and wait for live telemetry to run an alert policy check.
+                      </p>
+                    )}
+                  </div>
+
+                  <h3 className="section-subtitle">
+                    Alert Evaluation History
+                  </h3>
+                  <div aria-live="polite">
+                    {alertHistory.length === 0 ? (
+                      <div className="empty-state">
+                        <p>
+                          No policy evaluations yet. Run a check to verify threshold, cooldown deduplication, and quiet-hours behavior.
+                        </p>
+                      </div>
+                    ) : (
+                      alertHistory.map((a) => (
+                        <div key={a.id} className="list-item">
+                          <div className="list-item-head">
+                            <span className={a.shouldNotify ? 'badge badge-warning' : 'badge state-unavailable'}>
+                              {a.shouldNotify ? `Sent: ${a.alertType}` : 'Suppressed'}
+                            </span>
+                            <span className="muted tabular-nums">{formatIstTime(a.timestampIso, false)}</span>
+                          </div>
+                          <p className="muted" style={{ marginTop: 'var(--space-2)' }}>
+                            {a.shouldNotify ? a.body : a.suppressedReason}
+                          </p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </section>
+            </aside>
+          )}
         </div>
 
-        <section className="card alerts-card" aria-labelledby="alerts-journey-heading">
-          <div className="card-header-strip">
-            <h2 id="alerts-journey-heading">Alert Policy &amp; Journey Mode</h2>
-            {alertHistory.length > 0 && (
-              <button
-                type="button"
-                className="btn-ghost"
-                onClick={() => {
-                  setAlertHistory([]);
-                  setPreviousAlert(null);
-                }}
-              >
-                Clear history
-              </button>
+        {/* Hero Boarding-Pass Verdict Ticket (extends full-width below top row) */}
+        <section className={`card card-hero ${toneClass}`} aria-labelledby="risk-panel-heading">
+          <div className="ticket-top-strip">
+            <h2 id="risk-panel-heading">Connection Verdict</h2>
+            {trip && activeEval && hasLiveForTrip ? (
+              <div className="controls-row">
+                {isSlightlyUncertain ? (
+                  <span className="badge badge-warning">Train may be late by a little time</span>
+                ) : (
+                  <span className={`badge badge-${activeEval.riskLevel}`}>
+                    {formatRiskLabel(activeEval.riskLevel)} ({activeEval.riskLevel})
+                  </span>
+                )}
+                <span className={stateBadgeClass(activeEval.leg1ObservationState)}>
+                  Leg 1: {formatDataStateLabel(activeEval.leg1ObservationState)}
+                </span>
+                <span className={stateBadgeClass(activeEval.leg2ObservationState)}>
+                  Leg 2: {formatDataStateLabel(activeEval.leg2ObservationState)}
+                </span>
+                <button
+                  type="button"
+                  className="btn-toolbar"
+                  disabled={isFetchingLive}
+                  aria-busy={isFetchingLive}
+                  aria-label="Reload live train data"
+                  onClick={handleReloadLive}
+                >
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                    <polyline points="21 3 21 9 15 9" />
+                  </svg>
+                  <span>{isFetchingLive ? 'Reloading…' : 'Reload'}</span>
+                </button>
+              </div>
+            ) : trip ? (
+              <div className="controls-row">
+                <span className="badge state-unavailable">
+                  {!areAllTrainIdentitiesReady
+                    ? 'Awaiting train details'
+                    : isFetchingLive || isLoadingCatalog || isLoadingShards
+                      ? 'Awaiting live API…'
+                      : 'Awaiting live data'}
+                </span>
+                <button
+                  type="button"
+                  className="btn-toolbar"
+                  disabled={!areAllTrainIdentitiesReady || isFetchingLive}
+                  aria-busy={isFetchingLive}
+                  aria-label="Reload live train data"
+                  onClick={handleReloadLive}
+                >
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                    <polyline points="21 3 21 9 15 9" />
+                  </svg>
+                  <span>{isFetchingLive ? 'Reloading…' : 'Reload'}</span>
+                </button>
+              </div>
+            ) : (
+              <span className="badge state-unavailable">
+                No route selected
+              </span>
             )}
           </div>
 
-          <div className="alerts-scroll-area">
-            <div className="list-item">
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={journeyModeConsent}
-                  onChange={(e) => setJourneyModeConsent(e.target.checked)}
-                />
-                Enable experimental Journey Mode (explicit consent required)
-              </label>
-              {experimentalCellEstimate ? (
-                <div style={{ marginTop: 'var(--space-2)' }}>
-                  <span className="badge state-predicted">Experimental local estimate</span>
-                  <p className="muted" style={{ marginTop: 'var(--space-1)' }}>
-                    Estimated segment:{' '}
-                    <strong className="mono">{experimentalCellEstimate.estimatedStationCode}</strong> (
-                    <span className="tabular-nums">{experimentalCellEstimate.towerCount}</span> cell towers).{' '}
-                    {experimentalCellEstimate.disclaimer}
-                  </p>
-                </div>
-              ) : (
-                <p className="helper-text">
-                  Off by default. No location or cellular identifiers are sampled unless explicitly enabled.
-                </p>
-              )}
-            </div>
+          <div className="ticket-perforation" aria-hidden="true" />
 
-            <h3 className="section-subtitle" style={{ marginTop: 'var(--space-4)' }}>
-              Alert Evaluation History
-            </h3>
-            <div aria-live="polite">
-              {alertHistory.length === 0 ? (
-                <div className="empty-state">
-                  <p>
-                    No policy evaluations yet. Run a check to verify threshold, cooldown deduplication, and quiet-hours behavior.
-                  </p>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    disabled={isEvaluatingAlert}
-                    aria-busy={isEvaluatingAlert}
-                    onClick={handleEvaluateAlert}
-                  >
-                    {isEvaluatingAlert ? 'Checking policy...' : 'Check alert policy'}
-                  </button>
-                </div>
-              ) : (
-                alertHistory.map((a) => (
-                  <div key={a.id} className="list-item">
-                    <div className="list-item-head">
-                      <span className={a.shouldNotify ? 'badge badge-warning' : 'badge state-unavailable'}>
-                        {a.shouldNotify ? `Sent: ${a.alertType}` : 'Suppressed'}
-                      </span>
-                      <span className="muted tabular-nums">{formatIstTime(a.timestampIso)}</span>
+          <div className="ticket-hero-body">
+            {!trip || !activeEval ? (
+              <div className="empty-state" aria-live="polite">
+                <p>
+                  {isLoadingCatalog || isLoadingShards
+                    ? 'Loading railway timetable catalog and corridor schedules…'
+                    : 'No journey route selected yet. Choose Origin, Interchange, Destination, and trains in Two-Leg Trip Builder above.'}
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="hero-top-grid">
+                  {hasLiveForTrip ? (
+                    <div className={`verdict-color-block ${toneClass}`}>
+                      <span className="verdict-kicker">Conservative Transfer Slack</span>
+                      <div className="hero-slack-row" aria-live="polite">
+                        <span className="hero-slack-number tabular-nums">
+                          {formatDurationMinutes(activeEval.conservativeSlackMinutes, { shortUnit: false })}
+                        </span>
+                        <span className="verdict-sub">
+                          {isSlightlyUncertain
+                            ? `Train may be late by a little time — optimistic margin up to ${formatDurationMinutes(activeEval.optimisticSlackMinutes)}`
+                            : activeEval.conservativeSlackMinutes < 0
+                              ? `Short by ${formatDurationMinutes(Math.abs(activeEval.conservativeSlackMinutes))} under worst-case arrival`
+                              : `Optimistic margin up to ${formatDurationMinutes(activeEval.optimisticSlackMinutes)}`}
+                        </span>
+                      </div>
                     </div>
-                    <p className="muted" style={{ marginTop: 'var(--space-2)' }}>
-                      {a.shouldNotify ? a.body : a.suppressedReason}
-                    </p>
+                  ) : (
+                    <div className="verdict-color-block is-info">
+                      <span className="verdict-kicker">Live Connection Telemetry</span>
+                      <div className="hero-slack-row" aria-live="polite">
+                        <span className="hero-slack-number tabular-nums">
+                          {!areAllTrainIdentitiesReady
+                            ? 'Details needed'
+                            : isFetchingLive
+                              ? 'Fetching…'
+                              : 'Pending'}
+                        </span>
+                        <span className="verdict-sub">
+                          {!areAllTrainIdentitiesReady
+                            ? `Showing Origin (${trip.origin}) and Destination (${trip.destination}). Enter both train numbers and departure times to start fetching live data.`
+                            : `Showing Origin (${trip.origin}) and Destination (${trip.destination}) until live API data is fetched.`}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="hero-timing-pills">
+                    <div className="metric-box">
+                      <div className="label">
+                        {hasLiveForTrip ? 'Predicted Leg 1 Arrival' : 'Scheduled Leg 1 Arrival'}
+                      </div>
+                      <div className="value tabular-nums">
+                        {hasLiveForTrip
+                          ? `${formatIstTime(activeEval.predictedLeg1Arrival.earliestIso)} – ${formatIstTime(activeEval.predictedLeg1Arrival.latestIso)}`
+                          : formatIstTime(trip.leg1.scheduledArrivalIso)}
+                      </div>
+                    </div>
+                    <div className="metric-box">
+                      <div className="label">Leg 2 Departure</div>
+                      <div className="value tabular-nums">
+                        {hasLiveForTrip
+                          ? formatIstTime(activeEval.leg2EffectiveDepartureIso)
+                          : formatIstTime(trip.leg2.scheduledDepartureIso)}
+                      </div>
+                    </div>
                   </div>
-                ))
-              )}
-            </div>
+                </div>
+
+                {/* Connected Rail Schematic (shown once live API data is fetched) */}
+                {hasLiveForTrip && (
+                  <div className="rail-schematic" aria-label="Two-leg rail connection schematic">
+                    <div className="rail-node">
+                      <div className="rail-node-head">
+                        <span className="rail-dot" aria-hidden="true" />
+                        <span className="rail-station-code">{trip.origin}</span>
+                      </div>
+                      <span className="rail-node-meta tabular-nums">
+                        Dep {formatIstTime(trip.leg1.scheduledDepartureIso)}
+                      </span>
+                    </div>
+
+                    <div className="rail-leg">
+                      <div className="rail-leg-info tabular-nums">
+                        <strong>Train {trip.leg1.trainNumber}</strong>
+                        {leg1ObservedDelay !== null ? (
+                          <span
+                            className={
+                              leg1ObservedDelay > 0
+                                ? 'delay-tilt-tag'
+                                : 'delay-tilt-tag is-ontime'
+                            }
+                          >
+                            {leg1ObservedDelay > 0
+                              ? formatDurationMinutes(leg1ObservedDelay, { signed: true })
+                              : 'ON TIME'}
+                          </span>
+                        ) : (
+                          <span className="badge state-unavailable">Awaiting live</span>
+                        )}
+                      </div>
+                      <span className="muted tabular-nums">
+                        Est. arr {formatIstTime(activeEval.predictedLeg1Arrival.earliestIso)} –{' '}
+                        {formatIstTime(activeEval.predictedLeg1Arrival.latestIso)}
+                      </span>
+                    </div>
+
+                    <div className="rail-node">
+                      <div className="rail-node-head">
+                        <span className="rail-dot is-hub" aria-hidden="true" />
+                        <span className="rail-station-code">{trip.interchange}</span>
+                      </div>
+                      <span className="rail-node-meta tabular-nums">
+                        {activeEval.minimumTransferMinutes}m walk + {activeEval.boardingCutoffMinutes}m cutoff
+                        {trip.leg1.platform || trip.leg2.platform
+                          ? ` (PF ${trip.leg1.platform ?? 'TBD'} to PF ${trip.leg2.platform ?? 'TBD'})`
+                          : ''}
+                      </span>
+                    </div>
+
+                    <div className="rail-leg is-dashed">
+                      <div className="rail-leg-info tabular-nums">
+                        <strong>Train {trip.leg2.trainNumber}</strong>
+                        <span className="badge state-unavailable">
+                          Dep {formatIstTime(activeEval.leg2EffectiveDepartureIso)}
+                        </span>
+                        {leg2ObservedDelay !== null && leg2ObservedDelay > 0 && (
+                          <span className="delay-tilt-tag">
+                            {formatDurationMinutes(leg2ObservedDelay, { signed: true })}
+                          </span>
+                        )}
+                      </div>
+                      <span className="muted tabular-nums">Date {trip.travelDate}</span>
+                    </div>
+
+                    <div className="rail-node">
+                      <div className="rail-node-head">
+                        <span className="rail-dot" aria-hidden="true" />
+                        <span className="rail-station-code">{trip.destination}</span>
+                      </div>
+                      <span className="rail-node-meta tabular-nums">
+                        Arr {formatIstTime(trip.leg2.scheduledArrivalIso)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Unified Margin Gauge + Integrated Stoppage & Train Position Bar */}
+                <UnifiedRouteGauge
+                  trip={trip}
+                  evaluation={activeEval}
+                  stations={availableStations}
+                  leg1Schedule={staticLeg1Schedule}
+                  leg2Schedule={staticLeg2Schedule}
+                  leg1Observation={liveLeg1Observation}
+                  leg2Observation={liveLeg2Observation}
+                  leg1Snapshot={liveLeg1Snapshot}
+                  leg2Snapshot={liveLeg2Snapshot}
+                  nowMs={nowTickMs}
+                />
+
+                {/* Compact Monospace Metadata Footer */}
+                {hasLiveForTrip && (
+                  <div className="telemetry-footer">
+                    <div className="telemetry-meta tabular-nums">
+                      <span>
+                        LEG 1 SRC: <code>{formatProviderLabel(activeEval.leg1Provenance)}</code>
+                      </span>
+                      <span>
+                        LEG 2 SRC: <code>{formatProviderLabel(activeEval.leg2Provenance)}</code> (
+                        {formatDataStateLabel(activeEval.leg2ObservationState)})
+                      </span>
+                      <span>
+                        OBS:{' '}
+                        {activeEval.leg1Provenance.observationTime
+                          ? formatIstTime(activeEval.leg1Provenance.observationTime, false)
+                          : 'N/A'}
+                      </span>
+                      <span>FETCH: {formatIstTime(activeEval.leg1Provenance.retrievalTime, false)}</span>
+                      <span>CONF: {Math.round(activeEval.leg1Provenance.confidenceScore * 100)}%</span>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
           </div>
         </section>
       </main>

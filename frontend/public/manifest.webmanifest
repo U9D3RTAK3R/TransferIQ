@@ -1,10 +1,10 @@
 {
-  "name": "TransferIQ - Fog Mode",
-  "short_name": "Fog Mode",
-  "description": "Resilient train-connection risk alerts with offline journey packs",
+  "name": "TransferIQ",
+  "short_name": "TransferIQ",
+  "description": "Live train-connection risk alerts",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0b1120",
-  "theme_color": "#0f172a",
+  "background_color": "#f6f1e7",
+  "theme_color": "#f6f1e7",
   "icons": []
 }

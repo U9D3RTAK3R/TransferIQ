@@ -43,14 +43,44 @@ export async function fetchScheduleShard(trainNumber: string): Promise<TrainSche
   return shard[trainNumber] ?? null;
 }
 
+function findForwardFromIndex(
+  schedule: TrainSchedule,
+  fromStation: string,
+  toStation: string
+): number {
+  const fromIdx = schedule.stops.findIndex(
+    (s) => s.stationCode === fromStation && s.scheduledDeparture !== null
+  );
+  if (fromIdx === -1) return -1;
+  const toIdx = schedule.stops.findIndex(
+    (s, idx) => idx > fromIdx && s.stationCode === toStation && s.scheduledArrival !== null
+  );
+  return toIdx !== -1 ? fromIdx : -1;
+}
+
 export async function fetchCorridorSchedules(
   catalog: StaticCatalogSummary,
   fromStation: string,
   toStation: string
 ): Promise<TrainSchedule[]> {
+  if (!fromStation || !toStation || fromStation === toStation) return [];
   const fromTrains = new Set(catalog.stationTrains[fromStation] ?? []);
   const common = (catalog.stationTrains[toStation] ?? []).filter((t) => fromTrains.has(t));
-  const limited = common.slice(0, 40);
-  const loaded = await Promise.all(limited.map((num) => fetchScheduleShard(num)));
-  return loaded.filter((s): s is TrainSchedule => s !== null);
+  const loaded = await Promise.all(common.map((num) => fetchScheduleShard(num)));
+
+  const forwardWithDep: Array<{ schedule: TrainSchedule; dep: string }> = [];
+  for (const schedule of loaded) {
+    if (!schedule) continue;
+    const fromIdx = findForwardFromIndex(schedule, fromStation, toStation);
+    if (fromIdx === -1) continue;
+    forwardWithDep.push({
+      schedule,
+      dep: schedule.stops[fromIdx]?.scheduledDeparture ?? '99:99',
+    });
+  }
+
+  forwardWithDep.sort((a, b) =>
+    a.dep !== b.dep ? a.dep.localeCompare(b.dep) : a.schedule.trainNumber.localeCompare(b.schedule.trainNumber)
+  );
+  return forwardWithDep.map((item) => item.schedule);
 }
