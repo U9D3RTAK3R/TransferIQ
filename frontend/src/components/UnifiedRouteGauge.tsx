@@ -156,11 +156,11 @@ export function UnifiedRouteGauge({
     <div className="margin-gauge" aria-live="polite">
       <div className="margin-gauge-head">
         <span>
-          Conservative slack{' '}
+          Worst-case spare time{' '}
           <strong className="tabular-nums">
             {formatDurationMinutes(evaluation.conservativeSlackMinutes)}
           </strong>{' '}
-          vs threshold{' '}
+          · alert limit{' '}
           <strong className="tabular-nums">
             {formatDurationMinutes(trip.alertThresholdMinutes)}
           </strong>
@@ -192,9 +192,9 @@ export function UnifiedRouteGauge({
 
       {/* Concise Status Legend */}
       <div className="route-legend" aria-label="Route segment color legend">
-        <span className="legend-chip legend-on-time">Green: On time (≤ 0m)</span>
-        <span className="legend-chip legend-little-late">Yellow: Little late (1–30m)</span>
-        <span className="legend-chip legend-very-late">Red: Very late (&gt; 30m)</span>
+        <span className="legend-chip legend-on-time">Green: On time</span>
+        <span className="legend-chip legend-little-late">Yellow: Slight delay (1–30m)</span>
+        <span className="legend-chip legend-very-late">Red: Very late (over 30m)</span>
         {model.hasUnfetchedStops && (
           <span className="legend-chip legend-no-data">No live data</span>
         )}
@@ -251,7 +251,7 @@ export function UnifiedRouteGauge({
                   <span className="route-stop-time tabular-nums">
                     {timeDisplay}
                     {stop.haltMinutes ? ` · ${stop.haltMinutes}m` : ''}
-                    {stop.platform ? ` · PF ${stop.platform}` : ''}
+                    {stop.platform ? ` · Platform ${stop.platform}` : ''}
                   </span>
                 </button>
               );
@@ -373,7 +373,7 @@ export function UnifiedRouteGauge({
                   <span className="route-stop-time tabular-nums">
                     {timeDisplay}
                     {stop.haltMinutes ? ` · ${stop.haltMinutes}m` : ''}
-                    {stop.platform ? ` · PF ${stop.platform}` : ''}
+                    {stop.platform ? ` · Platform ${stop.platform}` : ''}
                   </span>
                 </button>
               );
@@ -413,19 +413,20 @@ export function UnifiedRouteGauge({
       {/* Interchange Transfer Summary & Missing Intermediate Stops Note */}
       <div className="route-gauge-footnotes">
         <span className="tabular-nums">
-          Transfer at <strong>{trip.interchange}</strong>: {evaluation.minimumTransferMinutes}m walk +{' '}
-          {evaluation.boardingCutoffMinutes}m cutoff
+          Change at <strong>{trip.interchange}</strong>: {evaluation.minimumTransferMinutes}m walk
+          + {evaluation.boardingCutoffMinutes}m cutoff
         </span>
         {!model.hasFetchedApiStops ? (
           <span>
-            Showing Origin ({trip.origin}) and Destination ({trip.destination}) until live API data is fetched.
+            Showing start ({trip.origin}) and destination ({trip.destination}) until live data is
+            available.
           </span>
         ) : !model.hasIntermediateStops ? (
           <span>
-            Intermediate halt details unavailable for this selection; showing primary route stops.
+            Intermediate stop details are not available for this trip; showing main route stops.
           </span>
         ) : (
-          <span>Click any station dot or label for stoppage details.</span>
+          <span>Tap any station dot or name for stop details.</span>
         )}
       </div>
 
@@ -456,24 +457,24 @@ export function UnifiedRouteGauge({
 
           <div className="station-detail-grid tabular-nums">
             <div>
-              <span className="detail-k">Role</span>
+              <span className="detail-k">Stop type</span>
               <span className="detail-v">{selectedStop.roleLabel}</span>
             </div>
             <div>
-              <span className="detail-k">Scheduled Arr / Dep</span>
+              <span className="detail-k">Scheduled arrival / departure</span>
               <span className="detail-v">
                 {formatMsIst(selectedStop.scheduledArrivalMs)} /{' '}
                 {formatMsIst(selectedStop.scheduledDepartureMs)}
               </span>
             </div>
             <div>
-              <span className="detail-k">Live / Predicted Arr</span>
+              <span className="detail-k">Expected arrival</span>
               <span className="detail-v">
                 {formatMsIst(selectedStop.actualOrPredictedArrivalMs)}
               </span>
             </div>
             <div>
-              <span className="detail-k">Segment Extra Time</span>
+              <span className="detail-k">Extra time on this stretch</span>
               <span className="detail-v">
                 {selectedSegment && selectedSegment.extraMinutes !== null
                   ? formatDurationMinutes(selectedSegment.extraMinutes, { signed: true })
@@ -483,14 +484,14 @@ export function UnifiedRouteGauge({
               </span>
             </div>
             <div>
-              <span className="detail-k">Halt / Platform</span>
+              <span className="detail-k">Stop time / platform</span>
               <span className="detail-v">
-                {selectedStop.haltMinutes !== null ? `${selectedStop.haltMinutes}m halt` : '—'}
-                {selectedStop.platform ? ` · PF ${selectedStop.platform}` : ''}
+                {selectedStop.haltMinutes !== null ? `${selectedStop.haltMinutes}m stop` : '—'}
+                {selectedStop.platform ? ` · Platform ${selectedStop.platform}` : ''}
               </span>
             </div>
             <div>
-              <span className="detail-k">Data Source</span>
+              <span className="detail-k">Data source</span>
               <span className="detail-v">{selectedStop.sourceNote}</span>
             </div>
           </div>
