@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 export interface ComboboxOption {
   code: string;
   name: string;
+  keywords?: string;
 }
 
 export type StationOption = ComboboxOption;
@@ -15,6 +16,7 @@ interface SearchableComboboxProps {
   disabled?: boolean;
   invalid?: boolean;
   placeholder?: string;
+  emptyMessage?: string;
   itemNoun?: string;
   onChange: (code: string) => void;
 }
@@ -29,6 +31,7 @@ export function SearchableCombobox({
   disabled = false,
   invalid = false,
   placeholder = 'Type code or name',
+  emptyMessage,
   itemNoun = 'option',
   onChange,
 }: SearchableComboboxProps) {
@@ -57,24 +60,47 @@ export function SearchableCombobox({
 
     const codePrefix: ComboboxOption[] = [];
     const codeContains: ComboboxOption[] = [];
+    const nameWordPrefix: ComboboxOption[] = [];
     const nameContains: ComboboxOption[] = [];
+    const tokenMatches: ComboboxOption[] = [];
+    const queryTokens = q
+      .split(/[\s—–-]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
 
     for (const opt of options) {
       const codeLower = opt.code.toLowerCase();
       const nameLower = opt.name.toLowerCase();
+      const keywordsLower = opt.keywords ? opt.keywords.toLowerCase() : '';
+      const combined = `${codeLower} ${nameLower} ${keywordsLower}`;
       if (codeLower.startsWith(q)) {
         codePrefix.push(opt);
       } else if (codeLower.includes(q)) {
         codeContains.push(opt);
-      } else if (nameLower.includes(q)) {
+      } else if (
+        nameLower.startsWith(q) ||
+        nameLower.includes(` ${q}`) ||
+        keywordsLower.startsWith(q) ||
+        keywordsLower.includes(` ${q}`)
+      ) {
+        nameWordPrefix.push(opt);
+      } else if (nameLower.includes(q) || keywordsLower.includes(q)) {
         nameContains.push(opt);
+      } else if (queryTokens.length > 1 && queryTokens.every((tok) => combined.includes(tok))) {
+        tokenMatches.push(opt);
       }
     }
 
-    const combined = [...codePrefix, ...codeContains, ...nameContains];
+    const combinedList = [
+      ...codePrefix,
+      ...codeContains,
+      ...nameWordPrefix,
+      ...nameContains,
+      ...tokenMatches,
+    ];
     return {
-      visibleOptions: combined.slice(0, MAX_RENDERED_OPTIONS),
-      totalMatches: combined.length,
+      visibleOptions: combinedList.slice(0, MAX_RENDERED_OPTIONS),
+      totalMatches: combinedList.length,
     };
   }, [options, searchQuery]);
 
@@ -105,19 +131,55 @@ export function SearchableCombobox({
   }, [disabled, isOpen]);
 
   useEffect(() => {
+    if (!isOpen) return;
+    if (visibleOptions.length === 0) {
+      if (highlightedIndex !== -1) setHighlightedIndex(-1);
+      return;
+    }
+    if (highlightedIndex < 0 || highlightedIndex >= visibleOptions.length) {
+      if (searchQuery.trim()) {
+        setHighlightedIndex(0);
+      } else {
+        const selectedIdx = value ? visibleOptions.findIndex((o) => o.code === value) : -1;
+        setHighlightedIndex(selectedIdx);
+      }
+    }
+  }, [isOpen, visibleOptions, searchQuery, value, highlightedIndex]);
+
+  useEffect(() => {
     if (!isOpen || highlightedIndex < 0) return;
     const activeEl = optionRefs.current[highlightedIndex];
     activeEl?.scrollIntoView({ block: 'nearest' });
   }, [isOpen, highlightedIndex]);
 
+  const findCommitCandidate = (rawQuery: string): string | null => {
+    const trimmed = rawQuery.trim().toUpperCase();
+    if (!trimmed) return null;
+    const exactCode = options.find((o) => o.code.toUpperCase() === trimmed);
+    if (exactCode) return exactCode.code;
+    const exactName = options.find(
+      (o) =>
+        o.name.toUpperCase() === trimmed ||
+        `${o.code} — ${o.name}`.toUpperCase() === trimmed ||
+        `${o.code} - ${o.name}`.toUpperCase() === trimmed
+    );
+    if (exactName) return exactName.code;
+    if (highlightedIndex >= 0 && highlightedIndex < visibleOptions.length) {
+      return visibleOptions[highlightedIndex].code;
+    }
+    if (visibleOptions.length === 1) {
+      return visibleOptions[0].code;
+    }
+    return null;
+  };
+
   useEffect(() => {
     if (!isOpen) return;
     const onPointerDown = (event: PointerEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        const trimmed = searchQuery.trim().toUpperCase();
-        if (trimmed) {
-          const exact = options.find((o) => o.code.toUpperCase() === trimmed);
-          if (exact) onChange(exact.code);
+        const candidate = findCommitCandidate(searchQuery);
+        if (candidate && candidate !== value) {
+          onChange(candidate);
         }
         setSearchQuery('');
         setHighlightedIndex(-1);
@@ -137,7 +199,7 @@ export function SearchableCombobox({
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [isOpen, searchQuery, options, onChange]);
+  }, [isOpen, searchQuery, options, value, highlightedIndex, visibleOptions, onChange]);
 
   const listboxId = `${id}-listbox`;
   const activeOptionId =
@@ -225,13 +287,22 @@ export function SearchableCombobox({
                 commitTypedOrSelect(visibleOptions[highlightedIndex].code);
                 return;
               }
-              const trimmed = searchQuery.trim().toUpperCase();
-              const exact = options.find((o) => o.code.toUpperCase() === trimmed);
-              if (exact) {
-                commitTypedOrSelect(exact.code);
+              const candidate = findCommitCandidate(searchQuery);
+              if (candidate) {
+                commitTypedOrSelect(candidate);
               } else if (visibleOptions.length > 0) {
                 commitTypedOrSelect(visibleOptions[0].code);
               }
+            }
+
+            if (e.key === 'Tab' && isOpen) {
+              const candidate = findCommitCandidate(searchQuery);
+              if (candidate && candidate !== value) {
+                onChange(candidate);
+              }
+              setSearchQuery('');
+              setHighlightedIndex(-1);
+              setIsOpen(false);
             }
           }}
         />
@@ -265,7 +336,9 @@ export function SearchableCombobox({
         >
           {visibleOptions.length === 0 ? (
             <div className="station-empty-note">
-              No {itemNoun} matches &ldquo;{searchQuery.trim()}&rdquo;.
+              {searchQuery.trim()
+                ? `No ${itemNoun} matches “${searchQuery.trim()}”.`
+                : (emptyMessage ?? `No ${itemNoun}s available.`)}
             </div>
           ) : (
             visibleOptions.map((opt, idx) => {

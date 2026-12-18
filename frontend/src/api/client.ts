@@ -41,6 +41,7 @@ export interface LiveStopSnapshot {
   delayMinutes: number | null;
   status?: 'passed' | 'current' | 'upcoming';
   platform?: string;
+  distanceKm?: number;
 }
 
 export interface LiveTrainRouteSnapshot {
@@ -48,6 +49,7 @@ export interface LiveTrainRouteSnapshot {
   travelDate: string;
   currentLocation?: string;
   locationStatus?: string;
+  totalDistanceKm?: number;
   stops: LiveStopSnapshot[];
 }
 
@@ -128,6 +130,12 @@ export function extractLiveRouteSnapshot(
       : typeof nested.location_status === 'string'
         ? nested.location_status.trim()
         : undefined;
+  const rawTotalDist =
+    nested.totalDistanceKm ?? nested.total_distance_km ?? nested.distanceKm ?? nested.distance;
+  const totalDistanceKm =
+    typeof rawTotalDist === 'number' && Number.isFinite(rawTotalDist) && rawTotalDist > 0
+      ? rawTotalDist
+      : undefined;
 
   const stops: LiveStopSnapshot[] = [];
   for (const item of rawStops) {
@@ -161,6 +169,9 @@ export function extractLiveRouteSnapshot(
     const rawPf = rec.platform ?? rec.pf ?? rec.platformNumber;
     const platform =
       typeof rawPf === 'string' || typeof rawPf === 'number' ? String(rawPf).trim() : undefined;
+    const rawDist = rec.distanceKm ?? rec.distance_km ?? rec.distance;
+    const distanceKm =
+      typeof rawDist === 'number' && Number.isFinite(rawDist) && rawDist >= 0 ? rawDist : undefined;
 
     stops.push({
       stationCode,
@@ -170,6 +181,7 @@ export function extractLiveRouteSnapshot(
       delayMinutes,
       status: parseStopStatus(rec.status),
       platform: platform || undefined,
+      distanceKm,
     });
   }
 
@@ -179,6 +191,7 @@ export function extractLiveRouteSnapshot(
     travelDate,
     currentLocation,
     locationStatus,
+    totalDistanceKm,
     stops,
   };
 }
@@ -323,6 +336,15 @@ function parseRetryAfterSeconds(res: Response): number {
   return 60;
 }
 
+async function parseJsonResponse<T>(res: Response, contextLabel: string): Promise<T> {
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  const rawText = await res.text();
+  if (rawText.trimStart().startsWith('<') || contentType.includes('text/html')) {
+    throw new Error(`${contextLabel} returned HTML instead of JSON (check API URL or dev proxy).`);
+  }
+  return JSON.parse(rawText) as T;
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
@@ -458,7 +480,7 @@ export async function fetchLiveTrainObservation(
         throw new Error(`Upstream HTTP ${res.status} for train ${query.trainNumber}`);
       }
 
-      const payload: unknown = await res.json();
+      const payload = await parseJsonResponse<unknown>(res, `Live API for train ${query.trainNumber}`);
       const normalized = normalizeThirdPartyResponse(payload, {
         trainNumber: query.trainNumber,
         travelDate: query.travelDate,
@@ -500,7 +522,7 @@ export async function fetchLiveTrainObservation(
       throw new Error(`Backend HTTP ${res.status} for train ${query.trainNumber}`);
     }
 
-    const payload = (await res.json()) as TrainObservation;
+    const payload = await parseJsonResponse<TrainObservation>(res, `Backend API for train ${query.trainNumber}`);
     const obs =
       payload && payload.provenance && typeof payload.delayMinutes === 'number'
         ? payload
@@ -664,7 +686,7 @@ export async function fetchPnrLookup(
       throw new Error(`PNR lookup HTTP ${res.status}`);
     }
 
-    const payload: unknown = await res.json();
+    const payload = await parseJsonResponse<unknown>(res, `PNR API for ${cleanPnr}`);
     const root = asRecord(payload);
     if (!root || root.success === false) return null;
     const nested = asRecord(root.data) ?? asRecord(root.body) ?? asRecord(root.result) ?? root;
@@ -732,7 +754,7 @@ export async function fetchRemoteJourneyPack(tripId: string): Promise<OfflineJou
   if (!isRemoteApiConfigured()) return null;
   const res = await fetch(`${API_BASE_URL}/trips/${encodeURIComponent(tripId)}/pack`);
   if (!res.ok) return null;
-  return (await res.json()) as OfflineJourneyPack;
+  return parseJsonResponse<OfflineJourneyPack>(res, `Journey pack API for ${tripId}`);
 }
 
 export async function reconcilePendingMutation(mutation: PendingSyncMutation): Promise<boolean> {

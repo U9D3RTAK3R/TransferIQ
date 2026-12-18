@@ -58,6 +58,16 @@ function main() {
       toStationCode: p.to_station_code ?? null,
       departure: cleanTime(p.departure),
       arrival: cleanTime(p.arrival),
+      distanceKm:
+        typeof p.distance === 'number' && Number.isFinite(p.distance) && p.distance > 0
+          ? Math.round(p.distance)
+          : null,
+      durationMinutes: (() => {
+        const h = typeof p.duration_h === 'number' && Number.isFinite(p.duration_h) ? p.duration_h : 0;
+        const m = typeof p.duration_m === 'number' && Number.isFinite(p.duration_m) ? p.duration_m : 0;
+        const total = Math.round(h * 60 + m);
+        return total > 0 ? total : null;
+      })(),
       type: p.type ?? null,
       zone: p.zone ?? null,
     });
@@ -82,18 +92,23 @@ function main() {
       });
     }
 
+    const scheduledArrival = cleanTime(row.arrival);
+    const scheduledDeparture = cleanTime(row.departure);
     const dayNum = typeof row.day === 'number' && row.day >= 1 ? row.day - 1 : 0;
     schedulesByTrain.get(trainNumber).stops.push({
       stationCode,
-      scheduledArrival: cleanTime(row.arrival),
-      scheduledDeparture: cleanTime(row.departure),
+      scheduledArrival,
+      scheduledDeparture,
       dayOffset: dayNum,
     });
 
-    if (!stationTrains.has(stationCode)) {
-      stationTrains.set(stationCode, new Set());
+    // Only index stations where the train has a timed stop (skip pass-through cabins/goods yards)
+    if (scheduledArrival !== null || scheduledDeparture !== null) {
+      if (!stationTrains.has(stationCode)) {
+        stationTrains.set(stationCode, new Set());
+      }
+      stationTrains.get(stationCode).add(trainNumber);
     }
-    stationTrains.get(stationCode).add(trainNumber);
   }
 
   const trains = Array.from(schedulesByTrain.values())
@@ -104,6 +119,8 @@ function main() {
         trainName: t.trainName,
         fromStationCode: meta?.fromStationCode ?? t.stops[0]?.stationCode ?? null,
         toStationCode: meta?.toStationCode ?? t.stops[t.stops.length - 1]?.stationCode ?? null,
+        distanceKm: meta?.distanceKm ?? null,
+        durationMinutes: meta?.durationMinutes ?? null,
         type: meta?.type ?? null,
         zone: meta?.zone ?? null,
       };

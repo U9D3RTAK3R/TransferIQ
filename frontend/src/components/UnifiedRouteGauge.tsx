@@ -204,7 +204,7 @@ export function UnifiedRouteGauge({
       {/* Horizontal Scrollable Integrated Route & Stoppage Track */}
       <div
         ref={scrollerRef}
-        className="route-gauge-scroller"
+        className={canScrollHorizontally ? 'route-gauge-scroller has-slider' : 'route-gauge-scroller'}
         role="region"
         tabIndex={0}
         aria-label={`Route stoppage bar from ${trip.origin} through ${trip.interchange} to ${trip.destination}. ${model.positionLabel}.`}

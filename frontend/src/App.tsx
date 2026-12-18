@@ -118,6 +118,21 @@ const DEFAULT_MIN_TRANSFER_MINUTES = 20;
 const DEFAULT_ALERT_THRESHOLD_MINUTES = 15;
 const DEFAULT_QUIET_HOURS_ENABLED = false;
 
+const STATION_SEARCH_ALIASES: Record<string, string> = {
+  CSTM: 'CSMT Mumbai Chhatrapati Shivaji Terminus',
+  BCT: 'MMCT Mumbai Central',
+  ALD: 'PRYJ Prayagraj Allahabad',
+  MGS: 'DDU Deen Dayal Upadhyaya Mughalsarai',
+  JHS: 'VGLJ Virangana Lakshmibai Jhansi',
+  HBJ: 'RKMP Rani Kamalapati Habibganj',
+  FD: 'AYC Ayodhya Cantt Faizabad',
+  SBC: 'Bengaluru KSR Bengaluru City',
+  YPR: 'Bengaluru Yesvantpur',
+  BNC: 'Bengaluru Cant',
+  HWH: 'Kolkata Howrah',
+  NDLS: 'Delhi New Delhi',
+};
+
 function getTodayIstDateString(): string {
   return new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 }
@@ -170,6 +185,84 @@ function buildCalendarGrid(year: number, monthIndex: number): Array<{ dateStr: s
   return cells;
 }
 
+
+interface TrainSpeedSummary {
+  speedKmh: number;
+  sourceLabel: string;
+}
+
+function computeTrainAverageSpeed(params: {
+  trainNumber: string;
+  boardCode: string;
+  alightCode: string;
+  catalog: StaticCatalogSummary | null;
+  snapshot: LiveTrainRouteSnapshot | null;
+  scheduledDepartureIso?: string;
+  scheduledArrivalIso?: string;
+  predictedArrivalIso?: string;
+}): TrainSpeedSummary | null {
+  const {
+    trainNumber,
+    boardCode,
+    alightCode,
+    catalog,
+    snapshot,
+    scheduledDepartureIso,
+    scheduledArrivalIso,
+    predictedArrivalIso,
+  } = params;
+
+  if (snapshot && snapshot.stops.length > 0) {
+    const boardStop = snapshot.stops.find(
+      (s) => s.stationCode?.toUpperCase() === boardCode.toUpperCase()
+    );
+    const alightStop = snapshot.stops.find(
+      (s) => s.stationCode?.toUpperCase() === alightCode.toUpperCase()
+    );
+    if (
+      boardStop?.distanceKm !== undefined &&
+      alightStop?.distanceKm !== undefined &&
+      alightStop.distanceKm > boardStop.distanceKm
+    ) {
+      const distKm = alightStop.distanceKm - boardStop.distanceKm;
+      const depMs = Date.parse(
+        boardStop.actualOrPredictedDepartureIso ??
+          boardStop.actualOrPredictedArrivalIso ??
+          scheduledDepartureIso ??
+          ''
+      );
+      const arrMs = Date.parse(
+        alightStop.actualOrPredictedArrivalIso ??
+          alightStop.actualOrPredictedDepartureIso ??
+          predictedArrivalIso ??
+          scheduledArrivalIso ??
+          ''
+      );
+      if (Number.isFinite(depMs) && Number.isFinite(arrMs) && arrMs > depMs) {
+        const hours = (arrMs - depMs) / 3_600_000;
+        const speedKmh = Math.round(distKm / hours);
+        if (speedKmh > 0 && speedKmh < 300) {
+          return { speedKmh, sourceLabel: 'Live leg avg' };
+        }
+      }
+    }
+  }
+
+  const meta = catalog?.trains.find((t) => t.trainNumber === trainNumber);
+  const totalDistKm = snapshot?.totalDistanceKm ?? meta?.distanceKm ?? null;
+  const durationMinutes = meta?.durationMinutes ?? null;
+  if (totalDistKm && totalDistKm > 0 && durationMinutes && durationMinutes > 0) {
+    const speedKmh = Math.round(totalDistKm / (durationMinutes / 60));
+    if (speedKmh > 0 && speedKmh < 300) {
+      return {
+        speedKmh,
+        sourceLabel: snapshot?.totalDistanceKm ? 'Live dist avg' : 'Scheduled avg',
+      };
+    }
+  }
+
+  return null;
+}
 
 type ThemeMode = 'dark' | 'light';
 
@@ -229,6 +322,7 @@ export function App() {
   const [connectionLost, setConnectionLost] = useState(false);
   const [dismissedConnectionToast, setDismissedConnectionToast] = useState(false);
   const [dismissedOfflineToast, setDismissedOfflineToast] = useState(false);
+  const [dismissedRiskKey, setDismissedRiskKey] = useState<string | null>(null);
   const [lastConnectedAt, setLastConnectedAt] = useState<string | null>(() => loadLastConnectedAt());
   const [liveObservationsByKey, setLiveObservationsByKey] = useState<Record<string, TrainObservation>>(() =>
     loadCachedLiveObservations()
@@ -257,6 +351,8 @@ export function App() {
   >([]);
   const [isLoadingCatalog, setIsLoadingCatalog] = useState(true);
   const [isLoadingShards, setIsLoadingShards] = useState(false);
+  const [loadedLeg1CorridorKey, setLoadedLeg1CorridorKey] = useState('');
+  const [loadedLeg2CorridorKey, setLoadedLeg2CorridorKey] = useState('');
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [isEvaluatingAlert, setIsEvaluatingAlert] = useState(false);
   const [isAlertPanelOpen, setIsAlertPanelOpen] = useState(false);
@@ -264,6 +360,10 @@ export function App() {
 
   const celebrationRef = useRef<CelebrationBurstHandle | null>(null);
   const lastVerdictStateRef = useRef<'none' | 'non_safe' | 'safe'>('none');
+  const [isScreenShaking, setIsScreenShaking] = useState(false);
+  const [isRedFlashing, setIsRedFlashing] = useState(false);
+  const lastIncorrectOrderKeyRef = useRef('');
+  const hasMountedTripBuilderRef = useRef(false);
 
   // Relative clock tick every 15s for "Last connected" and observation freshness
   useEffect(() => {
@@ -339,16 +439,27 @@ export function App() {
     void loadStaticCatalogWithFeedback();
   }, []);
 
+  const currentLeg1CorridorKey =
+    origin && interchange && origin !== interchange ? `${origin}->${interchange}` : '';
+  const currentLeg2CorridorKey =
+    interchange && destination && interchange !== destination ? `${interchange}->${destination}` : '';
+  const isLoadingLeg1Corridor = Boolean(
+    currentLeg1CorridorKey && loadedLeg1CorridorKey !== currentLeg1CorridorKey
+  );
+  const isLoadingLeg2Corridor = Boolean(
+    currentLeg2CorridorKey && loadedLeg2CorridorKey !== currentLeg2CorridorKey
+  );
+
   // Load schedule shards and forward-only corridor trains when stations or trains change
   useEffect(() => {
     if (!fullCatalog) return;
-    const hasLeg1Corridor = Boolean(origin && interchange && origin !== interchange);
-    const hasLeg2Corridor = Boolean(interchange && destination && interchange !== destination);
-    if (!leg1TrainNo && !leg2TrainNo && !hasLeg1Corridor && !hasLeg2Corridor) {
+    if (!leg1TrainNo && !leg2TrainNo && !currentLeg1CorridorKey && !currentLeg2CorridorKey) {
       setStaticLeg1Schedule(null);
       setStaticLeg2Schedule(null);
       setLeg1CorridorSchedules([]);
       setStaticFallbackSchedules([]);
+      setLoadedLeg1CorridorKey('');
+      setLoadedLeg2CorridorKey('');
       setIsLoadingShards(false);
       return;
     }
@@ -356,29 +467,57 @@ export function App() {
     let cancelled = false;
     setIsLoadingShards(true);
     setCatalogError(null);
-    Promise.all([
+    Promise.allSettled([
       leg1TrainNo ? fetchScheduleShard(leg1TrainNo) : Promise.resolve(null),
       leg2TrainNo ? fetchScheduleShard(leg2TrainNo) : Promise.resolve(null),
-      hasLeg1Corridor
+      currentLeg1CorridorKey
         ? fetchCorridorSchedules(fullCatalog, origin, interchange)
         : Promise.resolve([]),
-      hasLeg2Corridor
+      currentLeg2CorridorKey
         ? fetchCorridorSchedules(fullCatalog, interchange, destination)
         : Promise.resolve([]),
     ])
-      .then(([s1, s2, leg1Forward, leg2Forward]) => {
+      .then(([r1, r2, rLeg1, rLeg2]) => {
         if (cancelled) return;
-        setStaticLeg1Schedule(s1);
-        setStaticLeg2Schedule(s2);
-        setLeg1CorridorSchedules(leg1Forward);
-        setStaticFallbackSchedules(leg2Forward);
-      })
-      .catch((error) => {
-        if (cancelled) return;
-        console.error('[TransferIQ Shards]', error);
-        setCatalogError(
-          error instanceof Error ? error.message : 'Failed to load train schedule shards.'
-        );
+        const errors: string[] = [];
+
+        if (r1.status === 'fulfilled') setStaticLeg1Schedule(r1.value);
+        else {
+          console.error('[TransferIQ Shards] Leg 1 shard error:', r1.reason);
+          errors.push(r1.reason instanceof Error ? r1.reason.message : 'Failed to load Leg 1 schedule.');
+        }
+
+        if (r2.status === 'fulfilled') setStaticLeg2Schedule(r2.value);
+        else {
+          console.error('[TransferIQ Shards] Leg 2 shard error:', r2.reason);
+          errors.push(r2.reason instanceof Error ? r2.reason.message : 'Failed to load Leg 2 schedule.');
+        }
+
+        if (rLeg1.status === 'fulfilled') {
+          setLeg1CorridorSchedules(rLeg1.value);
+          setLoadedLeg1CorridorKey(currentLeg1CorridorKey);
+        } else {
+          console.error('[TransferIQ Shards] Leg 1 corridor error:', rLeg1.reason);
+          setLeg1CorridorSchedules([]);
+          setLoadedLeg1CorridorKey(currentLeg1CorridorKey);
+          errors.push(
+            rLeg1.reason instanceof Error ? rLeg1.reason.message : 'Failed to load Leg 1 corridor.'
+          );
+        }
+
+        if (rLeg2.status === 'fulfilled') {
+          setStaticFallbackSchedules(rLeg2.value);
+          setLoadedLeg2CorridorKey(currentLeg2CorridorKey);
+        } else {
+          console.error('[TransferIQ Shards] Leg 2 corridor error:', rLeg2.reason);
+          setStaticFallbackSchedules([]);
+          setLoadedLeg2CorridorKey(currentLeg2CorridorKey);
+          errors.push(
+            rLeg2.reason instanceof Error ? rLeg2.reason.message : 'Failed to load Leg 2 corridor.'
+          );
+        }
+
+        if (errors.length > 0) setCatalogError(errors[0]);
       })
       .finally(() => {
         if (!cancelled) setIsLoadingShards(false);
@@ -386,12 +525,48 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [fullCatalog, origin, interchange, destination, leg1TrainNo, leg2TrainNo]);
+  }, [
+    fullCatalog,
+    origin,
+    interchange,
+    destination,
+    leg1TrainNo,
+    leg2TrainNo,
+    currentLeg1CorridorKey,
+    currentLeg2CorridorKey,
+  ]);
 
-  const availableStations = useMemo(
-    () => (fullCatalog ? fullCatalog.stations : []),
-    [fullCatalog]
-  );
+  const availableStations = useMemo(() => {
+    if (!fullCatalog) return [];
+    const { stations, stationTrains, trains } = fullCatalog;
+    const trainByNo = new Map(trains.map((t) => [t.trainNumber, t]));
+    const majorTypes = new Set(['Raj', 'Shtb', 'Drnt', 'JShtb', 'SKr', 'GR', 'SF', 'Exp', 'Mail']);
+    const scoreCache = new Map<string, number>();
+    const stationScore = (code: string) => {
+      const cached = scoreCache.get(code);
+      if (cached !== undefined) return cached;
+      const list = stationTrains[code] ?? [];
+      let score = list.length;
+      for (const num of list) {
+        const meta = trainByNo.get(num);
+        if (!meta) continue;
+        if (meta.type && majorTypes.has(meta.type)) score += 10;
+        if (meta.fromStationCode === code || meta.toStationCode === code) score += 8;
+      }
+      scoreCache.set(code, score);
+      return score;
+    };
+
+    return stations
+      .filter((s) => (stationTrains[s.code]?.length ?? 0) > 0)
+      .sort((a, b) => {
+        const diff = stationScore(b.code) - stationScore(a.code);
+        return diff !== 0 ? diff : a.code.localeCompare(b.code);
+      })
+      .map((s) =>
+        STATION_SEARCH_ALIASES[s.code] ? { ...s, keywords: STATION_SEARCH_ALIASES[s.code] } : s
+      );
+  }, [fullCatalog]);
 
   const interchangeMeta = useMemo(() => {
     if (fullCatalog && interchange) {
@@ -402,20 +577,52 @@ export function App() {
   }, [fullCatalog, interchange]);
 
   const leg1TrainOptions = useMemo(() => {
-    if (!fullCatalog || !origin || !interchange || origin === interchange) return [];
-    return leg1CorridorSchedules.map((s) => ({
-      trainNumber: s.trainNumber,
-      trainName: s.trainName,
-    }));
-  }, [fullCatalog, origin, interchange, leg1CorridorSchedules]);
+    if (!fullCatalog) return [];
+    if (currentLeg1CorridorKey) {
+      if (isLoadingLeg1Corridor) return [];
+      return leg1CorridorSchedules.map((s) => ({
+        trainNumber: s.trainNumber,
+        trainName: s.trainName,
+      }));
+    }
+    const singleStation = origin || interchange;
+    if (singleStation) {
+      const allowed = new Set(fullCatalog.stationTrains[singleStation] ?? []);
+      return fullCatalog.trains.filter((t) => allowed.has(t.trainNumber));
+    }
+    return fullCatalog.trains;
+  }, [
+    fullCatalog,
+    origin,
+    interchange,
+    currentLeg1CorridorKey,
+    isLoadingLeg1Corridor,
+    leg1CorridorSchedules,
+  ]);
 
   const leg2TrainOptions = useMemo(() => {
-    if (!fullCatalog || !interchange || !destination || interchange === destination) return [];
-    return staticFallbackSchedules.map((s) => ({
-      trainNumber: s.trainNumber,
-      trainName: s.trainName,
-    }));
-  }, [fullCatalog, interchange, destination, staticFallbackSchedules]);
+    if (!fullCatalog) return [];
+    if (currentLeg2CorridorKey) {
+      if (isLoadingLeg2Corridor) return [];
+      return staticFallbackSchedules.map((s) => ({
+        trainNumber: s.trainNumber,
+        trainName: s.trainName,
+      }));
+    }
+    const singleStation = interchange || destination;
+    if (singleStation) {
+      const allowed = new Set(fullCatalog.stationTrains[singleStation] ?? []);
+      return fullCatalog.trains.filter((t) => allowed.has(t.trainNumber));
+    }
+    return fullCatalog.trains;
+  }, [
+    fullCatalog,
+    interchange,
+    destination,
+    currentLeg2CorridorKey,
+    isLoadingLeg2Corridor,
+    staticFallbackSchedules,
+  ]);
 
   const leg1TrainComboboxOptions = useMemo(
     () => leg1TrainOptions.map((t) => ({ code: t.trainNumber, name: t.trainName })),
@@ -428,45 +635,66 @@ export function App() {
   );
 
   useEffect(() => {
-    if (!fullCatalog) return;
-    if (!origin || !interchange || origin === interchange) {
+    if (!fullCatalog || isLoadingShards || isLoadingLeg1Corridor) return;
+    if (origin && interchange && origin === interchange) {
       if (leg1TrainNo) setLeg1TrainNo('');
       if (leg1DepartureTime) setLeg1DepartureTime('');
       return;
     }
     if (
+      (currentLeg1CorridorKey || origin || interchange) &&
       leg1TrainNo &&
-      leg1TrainOptions.length > 0 &&
       !leg1TrainOptions.some((t) => t.trainNumber === leg1TrainNo)
     ) {
       setLeg1TrainNo('');
       setLeg1DepartureTime('');
     }
-  }, [fullCatalog, origin, interchange, leg1TrainOptions, leg1TrainNo, leg1DepartureTime]);
+  }, [
+    fullCatalog,
+    isLoadingShards,
+    isLoadingLeg1Corridor,
+    currentLeg1CorridorKey,
+    origin,
+    interchange,
+    leg1TrainOptions,
+    leg1TrainNo,
+    leg1DepartureTime,
+  ]);
 
   useEffect(() => {
-    if (!fullCatalog) return;
-    if (!interchange || !destination || interchange === destination) {
+    if (!fullCatalog || isLoadingShards || isLoadingLeg2Corridor) return;
+    if (interchange && destination && interchange === destination) {
       if (leg2TrainNo) setLeg2TrainNo('');
       if (leg2DepartureTime) setLeg2DepartureTime('');
       return;
     }
     if (
+      (currentLeg2CorridorKey || interchange || destination) &&
       leg2TrainNo &&
-      leg2TrainOptions.length > 0 &&
       !leg2TrainOptions.some((t) => t.trainNumber === leg2TrainNo)
     ) {
       setLeg2TrainNo('');
       setLeg2DepartureTime('');
     }
-  }, [fullCatalog, interchange, destination, leg2TrainOptions, leg2TrainNo, leg2DepartureTime]);
+  }, [
+    fullCatalog,
+    isLoadingShards,
+    isLoadingLeg2Corridor,
+    currentLeg2CorridorKey,
+    interchange,
+    destination,
+    leg2TrainOptions,
+    leg2TrainNo,
+    leg2DepartureTime,
+  ]);
 
   useEffect(() => {
     if (!staticLeg1Schedule) return;
     const boardStop =
       staticLeg1Schedule.stops.find((s) => s.stationCode === origin) ?? staticLeg1Schedule.stops[0];
-    if (boardStop?.scheduledDeparture) {
-      setLeg1DepartureTime(boardStop.scheduledDeparture);
+    const dep = boardStop?.scheduledDeparture ?? boardStop?.scheduledArrival;
+    if (dep) {
+      setLeg1DepartureTime(dep);
     }
   }, [staticLeg1Schedule, origin]);
 
@@ -475,8 +703,9 @@ export function App() {
     const boardStop =
       staticLeg2Schedule.stops.find((s) => s.stationCode === interchange) ??
       staticLeg2Schedule.stops[0];
-    if (boardStop?.scheduledDeparture) {
-      setLeg2DepartureTime(boardStop.scheduledDeparture);
+    const dep = boardStop?.scheduledDeparture ?? boardStop?.scheduledArrival;
+    if (dep) {
+      setLeg2DepartureTime(dep);
     }
   }, [staticLeg2Schedule, interchange]);
 
@@ -485,18 +714,6 @@ export function App() {
       (interchange && destination && interchange === destination) ||
       (origin && destination && origin === destination) ||
       (leg1TrainNo && leg2TrainNo && leg1TrainNo === leg2TrainNo)
-  );
-
-  const areAllTrainIdentitiesReady = Boolean(
-    origin &&
-      interchange &&
-      destination &&
-      !hasRouteConflict &&
-      /^\d{4}-\d{2}-\d{2}$/.test(travelDate) &&
-      leg1TrainNo &&
-      leg2TrainNo &&
-      /^([01]\d|2[0-3]):[0-5]\d$/.test(leg1DepartureTime) &&
-      /^([01]\d|2[0-3]):[0-5]\d$/.test(leg2DepartureTime)
   );
 
   // Build canonical Trip only from verified static DataMeet train schedules (never demo fixtures)
@@ -603,6 +820,23 @@ export function App() {
     staticLeg2Schedule,
   ]);
 
+  const isLeg1AfterLeg2 = Boolean(
+    trip &&
+      (Date.parse(trip.leg1.scheduledArrivalIso) > Date.parse(trip.leg2.scheduledDepartureIso) ||
+        Date.parse(trip.leg1.scheduledDepartureIso) > Date.parse(trip.leg2.scheduledDepartureIso))
+  );
+
+  const areAllTrainIdentitiesReady = Boolean(
+    trip &&
+      !isLeg1AfterLeg2 &&
+      !hasRouteConflict &&
+      /^\d{4}-\d{2}-\d{2}$/.test(travelDate) &&
+      leg1TrainNo &&
+      leg2TrainNo &&
+      /^([01]\d|2[0-3]):[0-5]\d$/.test(leg1DepartureTime) &&
+      /^([01]\d|2[0-3]):[0-5]\d$/.test(leg2DepartureTime)
+  );
+
   const nowIso = useMemo(() => new Date(nowTickMs).toISOString(), [nowTickMs]);
 
   // Listen to browser online/offline transitions and silently re-fetch on reconnect
@@ -641,6 +875,7 @@ export function App() {
     }
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setIsFetchingLive(false);
       setIsBrowserOffline(true);
       setConnectionLost(true);
       setDismissedConnectionToast(false);
@@ -663,6 +898,8 @@ export function App() {
     const controller = new AbortController();
     let pollTimer: number | undefined;
     let initialTimer: number | undefined;
+
+    setIsFetchingLive(true);
 
     const pauseMs = (ms: number) =>
       new Promise<void>((resolve) => {
@@ -792,7 +1029,7 @@ export function App() {
 
     initialTimer = window.setTimeout(() => {
       void runFetch();
-    }, 450);
+    }, 150);
 
     const pollMs = Math.max(30, liveConfig.pollIntervalSeconds) * 1000;
     pollTimer = window.setInterval(() => {
@@ -809,11 +1046,11 @@ export function App() {
 
   // Sync updated trip preferences to AWS backend when configured
   useEffect(() => {
-    if (!trip || isBrowserOffline || !isRemoteApiConfigured()) return;
+    if (!trip || isLeg1AfterLeg2 || isBrowserOffline || !isRemoteApiConfigured()) return;
     void syncTripToBackend(trip).catch((err) => {
       console.error('[TransferIQ Trip Sync]', err);
     });
-  }, [isBrowserOffline, trip]);
+  }, [isBrowserOffline, isLeg1AfterLeg2, trip]);
 
   const liveLeg1Observation = areAllTrainIdentitiesReady
     ? (liveObservationsByKey[`${leg1TrainNo}#${travelDate}`] ?? null)
@@ -823,9 +1060,9 @@ export function App() {
     : null;
 
   const evaluation = useMemo(() => {
-    if (!trip) return null;
+    if (!trip || isLeg1AfterLeg2) return null;
     return evaluateConnection(trip, liveLeg1Observation, liveLeg2Observation, { nowIso });
-  }, [trip, liveLeg1Observation, liveLeg2Observation, nowIso]);
+  }, [trip, isLeg1AfterLeg2, liveLeg1Observation, liveLeg2Observation, nowIso]);
 
   const liveObservationsForFallbacks = useMemo(() => {
     const map = new Map<string, TrainObservation>();
@@ -838,7 +1075,7 @@ export function App() {
   }, [liveObservationsByKey, travelDate]);
 
   const fallbackOptions = useMemo(() => {
-    if (!trip || !evaluation || staticFallbackSchedules.length === 0) return [];
+    if (!trip || !evaluation || isLeg1AfterLeg2 || staticFallbackSchedules.length === 0) return [];
     return findFallbackServices({
       interchangeStation: trip.interchange,
       destinationStation: trip.destination,
@@ -848,11 +1085,11 @@ export function App() {
       schedules: staticFallbackSchedules,
       liveObservationsByTrain: liveObservationsForFallbacks,
     });
-  }, [trip, evaluation, staticFallbackSchedules, liveObservationsForFallbacks]);
+  }, [trip, evaluation, isLeg1AfterLeg2, staticFallbackSchedules, liveObservationsForFallbacks]);
 
   // Persist cached trip pack whenever live evaluation updates, or hydrate offline
   useEffect(() => {
-    if (!trip) return;
+    if (!trip || isLeg1AfterLeg2) return;
     if (isBrowserOffline) {
       loadJourneyPackOffline(trip.tripId).then((pack) => {
         if (pack) setCachedPack(pack);
@@ -1017,31 +1254,115 @@ export function App() {
   }, [trip, activeEval, hasLiveForTrip, leg1ObservedDelay]);
 
   const toneClass = useMemo(() => {
+    if (isLeg1AfterLeg2) return 'is-danger';
     if (!activeEval || !hasLiveForTrip) return 'is-info';
     if (activeEval.riskLevel === 'MISSED_LIKELY') return 'is-danger';
     if (isSlightlyUncertain) return 'is-warn';
     if (activeEval.riskLevel === 'SAFE') return 'is-safe';
     return 'is-info';
-  }, [activeEval, hasLiveForTrip, isSlightlyUncertain]);
+  }, [isLeg1AfterLeg2, activeEval, hasLiveForTrip, isSlightlyUncertain]);
 
   const isConfirmedSafe = Boolean(
     activeEval && hasLiveForTrip && activeEval.riskLevel === 'SAFE' && !isSlightlyUncertain
   );
 
   useEffect(() => {
-    if (!activeEval || !hasLiveForTrip) return;
+    if (!hasMountedTripBuilderRef.current) {
+      hasMountedTripBuilderRef.current = true;
+      return;
+    }
+    clearLiveApiCache();
+    lastVerdictStateRef.current = 'none';
+    setDismissedRiskKey(null);
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      setIsBrowserOffline(false);
+    }
+    setLiveRefreshTick((t) => t + 1);
+  }, [
+    origin,
+    interchange,
+    destination,
+    travelDate,
+    leg1TrainNo,
+    leg2TrainNo,
+    leg1DepartureTime,
+    leg2DepartureTime,
+  ]);
+
+  useEffect(() => {
+    if (isFetchingLive || isLeg1AfterLeg2 || !activeEval || !hasLiveForTrip) return;
     if (isConfirmedSafe) {
-      if (lastVerdictStateRef.current === 'non_safe') {
+      if (lastVerdictStateRef.current !== 'safe') {
         celebrationRef.current?.fire();
       }
       lastVerdictStateRef.current = 'safe';
     } else {
       lastVerdictStateRef.current = 'non_safe';
     }
-  }, [activeEval, hasLiveForTrip, isConfirmedSafe]);
+  }, [isFetchingLive, isLeg1AfterLeg2, activeEval, hasLiveForTrip, isConfirmedSafe, liveRefreshTick]);
+
+  const incorrectOrderKey =
+    isLeg1AfterLeg2 && trip
+      ? `${trip.tripId}#${trip.leg1.trainNumber}#${trip.leg2.trainNumber}#${trip.leg1.scheduledDepartureIso}#${trip.leg2.scheduledDepartureIso}`
+      : '';
+
+  useEffect(() => {
+    if (!incorrectOrderKey) {
+      lastIncorrectOrderKeyRef.current = '';
+      setIsScreenShaking(false);
+      setIsRedFlashing(false);
+      return;
+    }
+    if (incorrectOrderKey === lastIncorrectOrderKeyRef.current) return;
+    lastIncorrectOrderKeyRef.current = incorrectOrderKey;
+
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
+
+    setIsScreenShaking(false);
+    setIsRedFlashing(false);
+    let shakeClearTimer: number | undefined;
+    let flashClearTimer: number | undefined;
+    const rafId = window.requestAnimationFrame(() => {
+      setIsScreenShaking(true);
+      setIsRedFlashing(true);
+      shakeClearTimer = window.setTimeout(() => {
+        setIsScreenShaking(false);
+      }, 560);
+      flashClearTimer = window.setTimeout(() => {
+        setIsRedFlashing(false);
+      }, 1540);
+    });
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (shakeClearTimer !== undefined) window.clearTimeout(shakeClearTimer);
+      if (flashClearTimer !== undefined) window.clearTimeout(flashClearTimer);
+    };
+  }, [incorrectOrderKey]);
 
   const showConnectionPopup = (connectionLost || isBrowserOffline) && !dismissedConnectionToast;
   const showOfflinePopup = isBrowserOffline && !dismissedOfflineToast;
+  const activeRiskKey =
+    !isFetchingLive &&
+    !isLeg1AfterLeg2 &&
+    trip &&
+    activeEval &&
+    hasLiveForTrip &&
+    (toneClass === 'is-warn' || toneClass === 'is-danger')
+      ? `${trip.tripId}#${trip.leg1.trainNumber}#${trip.leg2.trainNumber}#${toneClass}#${liveRefreshTick}`
+      : null;
+  const showRiskPopup = activeRiskKey !== null && dismissedRiskKey !== activeRiskKey;
+
+  useEffect(() => {
+    if (!activeRiskKey && dismissedRiskKey !== null) {
+      setDismissedRiskKey(null);
+    }
+  }, [activeRiskKey, dismissedRiskKey]);
   const isConnectionThreatened = Boolean(
     activeEval &&
       hasLiveForTrip &&
@@ -1050,13 +1371,27 @@ export function App() {
         isSlightlyUncertain)
   );
 
-  const handleReloadLive = () => {
-    if (!trip || !areAllTrainIdentitiesReady || isFetchingLive) return;
+  const triggerTrainReloadEvaluation = () => {
     clearLiveApiCache();
+    lastVerdictStateRef.current = 'none';
+    setDismissedRiskKey(null);
     if (typeof navigator !== 'undefined' && navigator.onLine) {
       setIsBrowserOffline(false);
     }
     setLiveRefreshTick((t) => t + 1);
+  };
+
+  const handleLeg1TrainChange = (nextTrain: string) => {
+    setLeg1TrainNo(nextTrain);
+  };
+
+  const handleLeg2TrainChange = (nextTrain: string) => {
+    setLeg2TrainNo(nextTrain);
+  };
+
+  const handleReloadLive = () => {
+    if (!trip || !areAllTrainIdentitiesReady || isFetchingLive) return;
+    triggerTrainReloadEvaluation();
   };
 
   const handleClearRoute = () => {
@@ -1071,6 +1406,14 @@ export function App() {
     setStaticLeg2Schedule(null);
     setLeg1CorridorSchedules([]);
     setStaticFallbackSchedules([]);
+    setLoadedLeg1CorridorKey('');
+    setLoadedLeg2CorridorKey('');
+    setCatalogError(null);
+    lastIncorrectOrderKeyRef.current = '';
+    setIsScreenShaking(false);
+    setIsRedFlashing(false);
+    lastVerdictStateRef.current = 'none';
+    setDismissedRiskKey(null);
   };
 
   const liveLeg1Snapshot =
@@ -1082,6 +1425,33 @@ export function App() {
       ? (liveSnapshotsByKey[`${trip.leg2.trainNumber}#${trip.travelDate}`] ?? null)
       : null;
 
+  const leg1Speed = useMemo(() => {
+    if (!trip) return null;
+    return computeTrainAverageSpeed({
+      trainNumber: trip.leg1.trainNumber,
+      boardCode: trip.leg1.boardingStation,
+      alightCode: trip.leg1.alightingStation,
+      catalog: fullCatalog,
+      snapshot: liveLeg1Snapshot,
+      scheduledDepartureIso: trip.leg1.scheduledDepartureIso,
+      scheduledArrivalIso: trip.leg1.scheduledArrivalIso,
+      predictedArrivalIso: activeEval?.predictedLeg1Arrival.expectedIso,
+    });
+  }, [trip, fullCatalog, liveLeg1Snapshot, activeEval]);
+
+  const leg2Speed = useMemo(() => {
+    if (!trip) return null;
+    return computeTrainAverageSpeed({
+      trainNumber: trip.leg2.trainNumber,
+      boardCode: trip.leg2.boardingStation,
+      alightCode: trip.leg2.alightingStation,
+      catalog: fullCatalog,
+      snapshot: liveLeg2Snapshot,
+      scheduledDepartureIso: activeEval?.leg2EffectiveDepartureIso ?? trip.leg2.scheduledDepartureIso,
+      scheduledArrivalIso: trip.leg2.scheduledArrivalIso,
+    });
+  }, [trip, fullCatalog, liveLeg2Snapshot, activeEval]);
+
   const canSelectFallbackInList = (trainNumber: string) =>
     leg2TrainOptions.some((t) => t.trainNumber === trainNumber);
 
@@ -1089,9 +1459,10 @@ export function App() {
 
   return (
     <div className={isAlertPanelOpen ? 'app-shell has-alert-drawer' : 'app-shell'}>
+      {isRedFlashing && <div className="screen-red-flash" aria-hidden="true" />}
       <CelebrationBurst ref={celebrationRef} />
 
-      {(showConnectionPopup || showOfflinePopup) && (
+      {(showConnectionPopup || showOfflinePopup || showRiskPopup) && (
         <div className="connection-toast-stack">
           {showConnectionPopup && (
             <div className="connection-toast" role="alert" aria-live="assertive">
@@ -1119,10 +1490,32 @@ export function App() {
               </button>
             </div>
           )}
+          {showRiskPopup && activeEval && (
+            <div
+              className={`connection-toast ${toneClass === 'is-danger' ? 'is-danger' : 'is-warn'}`}
+              role="alert"
+              aria-live="assertive"
+            >
+              <span>
+                {toneClass === 'is-danger'
+                  ? `Missed connection declared (${formatDurationMinutes(activeEval.conservativeSlackMinutes)} slack)`
+                  : `Warning: Train may be late by a little time (${formatDurationMinutes(activeEval.conservativeSlackMinutes)} slack)`}
+              </span>
+              <button
+                type="button"
+                className="toast-dismiss-btn"
+                aria-label="Dismiss transfer slack alert"
+                onClick={() => setDismissedRiskKey(activeRiskKey)}
+              >
+                ×
+              </button>
+            </div>
+          )}
         </div>
       )}
 
-      <div className="topbar-sticky-wrap">
+      <div className={isScreenShaking ? 'topbar-sticky-wrap is-screen-shaking' : 'topbar-sticky-wrap'}>
+        {isRedFlashing && <div className="topbar-flash-bg" aria-hidden="true" />}
         <header className="topbar">
         <div className="brand">
           <div className="brand-row">
@@ -1209,7 +1602,7 @@ export function App() {
         </header>
       </div>
 
-      <main className="main-stack">
+      <main className={isScreenShaking ? 'main-stack is-screen-shaking' : 'main-stack'}>
         {catalogError && (
           <div className="banner banner-error" role="alert">
             <span>{catalogError}</span>
@@ -1264,6 +1657,15 @@ export function App() {
               <div className="banner banner-warning" role="status" style={{ marginBottom: 'var(--space-3)' }}>
                 <span>
                   Origin, interchange, destination, and both train numbers should be distinct for a valid two-leg transfer.
+                </span>
+              </div>
+            )}
+
+            {isLeg1AfterLeg2 && trip && (
+              <div className="banner banner-error" role="alert" style={{ marginBottom: 'var(--space-3)' }}>
+                <span>
+                  Leg 1 train starts after Leg 2 journey commits ({formatIstTime(trip.leg1.scheduledArrivalIso)} vs{' '}
+                  {formatIstTime(trip.leg2.scheduledDepartureIso)}). Choose an earlier Leg 1 train or later Leg 2 train.
                 </span>
               </div>
             )}
@@ -1441,19 +1843,26 @@ export function App() {
                   label="Leg 1 Train Number"
                   value={leg1TrainNo}
                   options={leg1TrainComboboxOptions}
-                  disabled={isLoadingShards || leg1TrainOptions.length === 0}
+                  disabled={isLoadingCatalog}
                   invalid={Boolean(leg1TrainNo && leg2TrainNo && leg1TrainNo === leg2TrainNo)}
                   itemNoun="train"
-                  placeholder={
-                    !origin || !interchange || origin === interchange
-                      ? 'Select Origin & Interchange first'
-                      : isLoadingShards
-                        ? 'Loading forward trains…'
-                        : leg1TrainOptions.length === 0
-                          ? `No forward trains from ${origin} to ${interchange}`
-                          : 'Type train no. or name (e.g. 12004)…'
+                  emptyMessage={
+                    isLoadingLeg1Corridor || isLoadingShards
+                      ? 'Loading forward trains…'
+                      : origin && interchange && origin !== interchange
+                        ? `No direct forward trains from ${origin} to ${interchange}.`
+                        : origin
+                          ? `No scheduled trains found departing ${origin}.`
+                          : 'No trains available.'
                   }
-                  onChange={setLeg1TrainNo}
+                  placeholder={
+                    isLoadingCatalog
+                      ? 'Loading trains…'
+                      : isLoadingLeg1Corridor
+                        ? 'Loading forward trains…'
+                        : 'Type train no. or name (e.g. 12004)…'
+                  }
+                  onChange={handleLeg1TrainChange}
                 />
 
                 <SearchableCombobox
@@ -1461,19 +1870,26 @@ export function App() {
                   label="Leg 2 Train Number"
                   value={leg2TrainNo}
                   options={leg2TrainComboboxOptions}
-                  disabled={isLoadingShards || leg2TrainOptions.length === 0}
+                  disabled={isLoadingCatalog}
                   invalid={Boolean(leg1TrainNo && leg2TrainNo && leg1TrainNo === leg2TrainNo)}
                   itemNoun="train"
-                  placeholder={
-                    !interchange || !destination || interchange === destination
-                      ? 'Select Interchange & Destination first'
-                      : isLoadingShards
-                        ? 'Loading forward trains…'
-                        : leg2TrainOptions.length === 0
-                          ? `No forward trains from ${interchange} to ${destination}`
-                          : 'Type train no. or name (e.g. 12420)…'
+                  emptyMessage={
+                    isLoadingLeg2Corridor || isLoadingShards
+                      ? 'Loading forward trains…'
+                      : interchange && destination && interchange !== destination
+                        ? `No direct forward trains from ${interchange} to ${destination}.`
+                        : interchange
+                          ? `No scheduled trains found departing ${interchange}.`
+                          : 'No trains available.'
                   }
-                  onChange={setLeg2TrainNo}
+                  placeholder={
+                    isLoadingCatalog
+                      ? 'Loading trains…'
+                      : isLoadingLeg2Corridor
+                        ? 'Loading forward trains…'
+                        : 'Type train no. or name (e.g. 12420)…'
+                  }
+                  onChange={handleLeg2TrainChange}
                 />
 
                 <label>
@@ -1525,13 +1941,19 @@ export function App() {
                     <div className="skeleton skeleton-line short" />
                     <div className="skeleton skeleton-line" />
                   </div>
-                ) : !trip || !activeEval ? (
+                ) : !trip ? (
                   <div className="empty-state">
                     <p>
                       Select Origin, Interchange, Destination, and trains in Two-Leg Trip Builder to see fallback options.
                     </p>
                   </div>
-                ) : !hasLiveForTrip ? (
+                ) : isLeg1AfterLeg2 ? (
+                  <div className="empty-state">
+                    <p>
+                      Leg 1 train starts after Leg 2 journey commits, so this combination is not processed. Choose an earlier Leg 1 train or a later Leg 2 train.
+                    </p>
+                  </div>
+                ) : !activeEval || !hasLiveForTrip ? (
                   <div className="empty-state">
                     <p>
                       {!areAllTrainIdentitiesReady
@@ -1594,7 +2016,7 @@ export function App() {
                             <button
                               type="button"
                               className={isConnectionThreatened ? 'btn-primary' : 'btn-secondary'}
-                              onClick={() => setLeg2TrainNo(fb.trainNumber)}
+                              onClick={() => handleLeg2TrainChange(fb.trainNumber)}
                             >
                               Use as Leg 2
                             </button>
@@ -1774,6 +2196,8 @@ export function App() {
                   <span>{isFetchingLive ? 'Reloading…' : 'Reload'}</span>
                 </button>
               </div>
+            ) : trip && isLeg1AfterLeg2 ? (
+              <span className="badge badge-MISSED_LIKELY">Invalid schedule order</span>
             ) : trip ? (
               <div className="controls-row">
                 <span className="badge state-unavailable">
@@ -1818,13 +2242,70 @@ export function App() {
           <div className="ticket-perforation" aria-hidden="true" />
 
           <div className="ticket-hero-body">
-            {!trip || !activeEval ? (
+            {!trip ? (
               <div className="empty-state" aria-live="polite">
                 <p>
                   {isLoadingCatalog || isLoadingShards
                     ? 'Loading railway timetable catalog and corridor schedules…'
                     : 'No journey route selected yet. Choose Origin, Interchange, Destination, and trains in Two-Leg Trip Builder above.'}
                 </p>
+              </div>
+            ) : isLeg1AfterLeg2 ? (
+              <>
+                <div className="hero-top-grid">
+                  <div className="verdict-color-block is-danger">
+                    <span className="verdict-kicker">Conservative Transfer Slack</span>
+                    <div className="hero-slack-row" aria-live="polite">
+                      <span className="hero-slack-number">Not processed</span>
+                      <span className="verdict-sub">
+                        Leg 1 train starts after Leg 2 journey commits
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="hero-timing-pills">
+                    <div className="metric-box">
+                      <div className="label">Scheduled Leg 1 Arrival</div>
+                      <div className="value tabular-nums">
+                        {formatIstTime(trip.leg1.scheduledArrivalIso)}
+                      </div>
+                    </div>
+                    <div className="metric-box">
+                      <div className="label">Leg 2 Departure</div>
+                      <div className="value tabular-nums">
+                        {formatIstTime(trip.leg2.scheduledDepartureIso)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="margin-gauge" aria-live="polite">
+                  <div className="margin-gauge-head">
+                    <span className="tabular-nums">
+                      Station details: <strong>{trip.origin}</strong> →{' '}
+                      <strong>{trip.interchange}</strong> → <strong>{trip.destination}</strong>
+                    </span>
+                    <span className="badge badge-MISSED_LIKELY">
+                      Leg 1 train starts after Leg 2 journey commits
+                    </span>
+                  </div>
+                  <div className="route-gauge-footnotes tabular-nums">
+                    <span>
+                      Leg 1 ({trip.leg1.trainNumber}): Dep{' '}
+                      {formatIstTime(trip.leg1.scheduledDepartureIso)} · Arr at {trip.interchange}{' '}
+                      {formatIstTime(trip.leg1.scheduledArrivalIso)}
+                    </span>
+                    <span>
+                      Leg 2 ({trip.leg2.trainNumber}): Dep from {trip.interchange}{' '}
+                      {formatIstTime(trip.leg2.scheduledDepartureIso)} · Arr{' '}
+                      {formatIstTime(trip.leg2.scheduledArrivalIso)}
+                    </span>
+                  </div>
+                </div>
+              </>
+            ) : !activeEval ? (
+              <div className="empty-state" aria-live="polite">
+                <p>Loading railway timetable catalog and corridor schedules…</p>
               </div>
             ) : (
               <>
@@ -1884,6 +2365,15 @@ export function App() {
                           : formatIstTime(trip.leg2.scheduledDepartureIso)}
                       </div>
                     </div>
+                    <div className="metric-box is-full-span">
+                      <div className="label">Average Speed</div>
+                      <div className="value tabular-nums">
+                        Leg 1 ({trip.leg1.trainNumber}):{' '}
+                        {leg1Speed ? `${leg1Speed.speedKmh} km/h (${leg1Speed.sourceLabel})` : 'N/A'} ·
+                        Leg 2 ({trip.leg2.trainNumber}):{' '}
+                        {leg2Speed ? `${leg2Speed.speedKmh} km/h (${leg2Speed.sourceLabel})` : 'N/A'}
+                      </div>
+                    </div>
                   </div>
                 </div>
 
@@ -1903,6 +2393,11 @@ export function App() {
                     <div className="rail-leg">
                       <div className="rail-leg-info tabular-nums">
                         <strong>Train {trip.leg1.trainNumber}</strong>
+                        {leg1Speed && (
+                          <span className="badge state-unavailable">
+                            Avg {leg1Speed.speedKmh} km/h
+                          </span>
+                        )}
                         {leg1ObservedDelay !== null ? (
                           <span
                             className={
@@ -1941,6 +2436,11 @@ export function App() {
                     <div className="rail-leg is-dashed">
                       <div className="rail-leg-info tabular-nums">
                         <strong>Train {trip.leg2.trainNumber}</strong>
+                        {leg2Speed && (
+                          <span className="badge state-unavailable">
+                            Avg {leg2Speed.speedKmh} km/h
+                          </span>
+                        )}
                         <span className="badge state-unavailable">
                           Dep {formatIstTime(activeEval.leg2EffectiveDepartureIso)}
                         </span>

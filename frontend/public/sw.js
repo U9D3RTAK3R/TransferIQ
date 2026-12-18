@@ -1,4 +1,4 @@
-const CACHE_NAME = 'transferiq-fog-mode-v3';
+const CACHE_NAME = 'transferiq-fog-mode-v4';
 const STATIC_ASSETS = ['/', '/index.html', '/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {
@@ -51,12 +51,30 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first for static data shards and hashed production assets
+  // Network-first for static catalog JSON so updated shards aren't poisoned by stale cache
+  if (url.pathname.startsWith('/data/')) {
+    event.respondWith(
+      fetch(event.request)
+        .then((response) => {
+          const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+          if (response.ok && !contentType.includes('text/html')) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+          return response;
+        })
+        .catch(() => caches.match(event.request))
+    );
+    return;
+  }
+
+  // Cache-first for hashed production assets
   event.respondWith(
     caches.match(event.request).then((cached) => {
       if (cached) return cached;
       return fetch(event.request).then((response) => {
-        if (response.ok) {
+        const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+        if (response.ok && !contentType.includes('text/html')) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         }
