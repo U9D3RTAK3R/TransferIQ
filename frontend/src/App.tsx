@@ -71,6 +71,7 @@ import {
 } from './offline-queue';
 import { SearchableCombobox, StationCombobox } from './components/StationCombobox';
 import { CelebrationBurst, type CelebrationBurstHandle } from './components/CelebrationBurst';
+import { LoadingScreen } from './components/LoadingScreen';
 import { UnifiedRouteGauge } from './components/UnifiedRouteGauge';
 import {
   buildConnectionAlertCopy,
@@ -646,7 +647,9 @@ export function App() {
   const dynamicAlertStateRef = useRef<TripAlertState | null>(null);
   const lastAutoAlertSignalRef = useRef('');
   const lastAutoSuppressedLogRef = useRef('');
+  const [isLoadingScreenDone, setIsLoadingScreenDone] = useState(false);
   const lastVerdictStateRef = useRef<'none' | 'non_safe' | 'safe'>('none');
+  const hasCelebratedThisLoadRef = useRef(false);
   const [isScreenShaking, setIsScreenShaking] = useState(false);
   const [isRedFlashing, setIsRedFlashing] = useState(false);
   const lastIncorrectOrderKeyRef = useRef('');
@@ -1677,6 +1680,7 @@ export function App() {
     }
     clearLiveApiCache();
     lastVerdictStateRef.current = 'none';
+    hasCelebratedThisLoadRef.current = false;
     setActiveInAppAlert(null);
     setDismissedInAppAlertId(null);
     if (typeof navigator !== 'undefined' && navigator.onLine) {
@@ -1694,17 +1698,40 @@ export function App() {
     leg2DepartureTime,
   ]);
 
+  const celebrationTripKey = trip
+    ? `${trip.tripId}#${trip.leg1.trainNumber}#${trip.leg2.trainNumber}#${trip.leg1.scheduledDepartureIso}#${trip.leg2.scheduledDepartureIso}`
+    : '';
+
   useEffect(() => {
-    if (isFetchingLive || isLeg1AfterLeg2 || !activeEval || !hasLiveForTrip) return;
+    // Pause celebration while the full-screen loading screen is still active,
+    // and never re-celebrate a cached trip that already celebrated once.
+    if (!isLoadingScreenDone || isFetchingLive || isLeg1AfterLeg2 || !activeEval || !hasLiveForTrip || !celebrationTripKey) return;
     if (isConfirmedSafe) {
-      if (lastVerdictStateRef.current !== 'safe') {
+      let alreadyCelebratedForKey = false;
+      try {
+        alreadyCelebratedForKey =
+          localStorage.getItem('transferiq:last_celebrated_key') === celebrationTripKey;
+      } catch {
+        alreadyCelebratedForKey = false;
+      }
+      if (
+        lastVerdictStateRef.current !== 'safe' &&
+        !hasCelebratedThisLoadRef.current &&
+        !alreadyCelebratedForKey
+      ) {
+        hasCelebratedThisLoadRef.current = true;
+        try {
+          localStorage.setItem('transferiq:last_celebrated_key', celebrationTripKey);
+        } catch {
+          /* ignore */
+        }
         celebrationRef.current?.fire();
       }
       lastVerdictStateRef.current = 'safe';
     } else {
       lastVerdictStateRef.current = 'non_safe';
     }
-  }, [isFetchingLive, isLeg1AfterLeg2, activeEval, hasLiveForTrip, isConfirmedSafe, liveRefreshTick]);
+  }, [isLoadingScreenDone, isFetchingLive, isLeg1AfterLeg2, activeEval, hasLiveForTrip, isConfirmedSafe, liveRefreshTick, celebrationTripKey]);
 
   const incorrectOrderKey = '';
 
@@ -1763,6 +1790,7 @@ export function App() {
   const triggerTrainReloadEvaluation = () => {
     clearLiveApiCache();
     lastVerdictStateRef.current = 'none';
+    hasCelebratedThisLoadRef.current = false;
     setActiveInAppAlert(null);
     setDismissedInAppAlertId(null);
     if (typeof navigator !== 'undefined' && navigator.onLine) {
@@ -1792,6 +1820,7 @@ export function App() {
   const handleClearRoute = () => {
     try {
       localStorage.removeItem('transferiq:last_pack_v2');
+      localStorage.removeItem('transferiq:last_celebrated_key');
     } catch {
       /* ignore */
     }
@@ -1814,6 +1843,7 @@ export function App() {
     setIsScreenShaking(false);
     setIsRedFlashing(false);
     lastVerdictStateRef.current = 'none';
+    hasCelebratedThisLoadRef.current = false;
     setActiveInAppAlert(null);
     setDismissedInAppAlertId(null);
   };
@@ -2343,6 +2373,7 @@ export function App() {
     if (!tripId) return;
     try {
       localStorage.removeItem('transferiq:last_pack_v2');
+      localStorage.removeItem('transferiq:last_celebrated_key');
     } catch {
       /* ignore */
     }
@@ -2375,6 +2406,11 @@ export function App() {
   return (
     <div className="app-shell">
       {isRedFlashing && <div className="screen-red-flash" aria-hidden="true" />}
+      <LoadingScreen
+        isLoading={isLoadingCatalog}
+        minDisplayMs={5000}
+        onFinish={() => setIsLoadingScreenDone(true)}
+      />
       <CelebrationBurst ref={celebrationRef} />
 
       {(showConnectionPopup || showOfflinePopup || showInAppAlert) && (

@@ -75,17 +75,18 @@ function LegRouteTrack({
   tripKey,
 }: LegTrackProps) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const [sliderValue, setSliderValue] = useState(0);
-  const [canScrollHorizontally, setCanScrollHorizontally] = useState(false);
+  const [scrollLeftPx, setScrollLeftPx] = useState(0);
+  const [maxScrollPx, setMaxScrollPx] = useState(0);
 
   const stopCount = stops.length;
   const minTrackWidthPx = Math.max(320, Math.max(1, stopCount - 1) * 136 + 124);
+  const canScrollHorizontally = maxScrollPx > 4;
 
   useEffect(() => {
     const el = scrollerRef.current;
     if (!el || el.scrollWidth <= el.clientWidth || trainPercent === null) return;
     const targetCenter = (trainPercent / 100) * el.scrollWidth;
-    const desiredLeft = Math.max(0, targetCenter - el.clientWidth / 2);
+    const desiredLeft = Math.max(0, Math.min(el.scrollWidth - el.clientWidth, targetCenter - el.clientWidth / 2));
     const reducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -98,16 +99,16 @@ function LegRouteTrack({
   const syncScrollState = () => {
     const el = scrollerRef.current;
     if (!el) return;
-    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
-    const scrollable = maxScroll > 4;
-    setCanScrollHorizontally(scrollable);
-    setSliderValue(scrollable ? Math.round((el.scrollLeft / maxScroll) * 1000) : 0);
+    const maxScroll = Math.max(0, Math.round(el.scrollWidth - el.clientWidth));
+    setMaxScrollPx(maxScroll);
+    setScrollLeftPx(Math.max(0, Math.min(maxScroll, Math.round(el.scrollLeft))));
   };
 
   useEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
     syncScrollState();
+    const rafId = window.requestAnimationFrame(syncScrollState);
     const observer =
       typeof ResizeObserver !== 'undefined'
         ? new ResizeObserver(() => syncScrollState())
@@ -115,6 +116,7 @@ function LegRouteTrack({
     observer?.observe(el);
     window.addEventListener('resize', syncScrollState);
     return () => {
+      window.cancelAnimationFrame(rafId);
       observer?.disconnect();
       window.removeEventListener('resize', syncScrollState);
     };
@@ -289,7 +291,7 @@ function LegRouteTrack({
         </div>
       </div>
 
-      {canScrollHorizontally && (
+      {(canScrollHorizontally || stopCount > 2) && (
         <div className="route-slider-row">
           <label className="route-slider-label" htmlFor={sliderId}>
             Slide stations ({stopCount})
@@ -298,18 +300,18 @@ function LegRouteTrack({
             id={sliderId}
             type="range"
             min={0}
-            max={1000}
+            max={Math.max(1, maxScrollPx)}
             step={1}
-            value={sliderValue}
+            disabled={!canScrollHorizontally}
+            value={canScrollHorizontally ? Math.min(scrollLeftPx, maxScrollPx) : 0}
             className="route-slider-input"
             aria-label={`Slide across ${stopCount} route stations`}
             onChange={(e) => {
-              const next = Number(e.target.value);
-              setSliderValue(next);
+              const next = Math.max(0, Math.min(maxScrollPx, Number(e.target.value)));
+              setScrollLeftPx(next);
               const el = scrollerRef.current;
               if (el) {
-                const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
-                el.scrollLeft = (next / 1000) * maxScroll;
+                el.scrollLeft = next;
               }
             }}
           />
@@ -333,6 +335,7 @@ export function UnifiedRouteGauge({
 }: UnifiedRouteGaugeProps) {
   const [showAllStops, setShowAllStops] = useState(false);
   const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
+  const [activeLeg, setActiveLeg] = useState<'leg1' | 'leg2'>('leg1');
 
   const model = useMemo(
     () =>
@@ -495,37 +498,63 @@ export function UnifiedRouteGauge({
         <span className="legend-chip legend-train">■ Train position</span>
       </div>
 
-      {/* Leg 1 Track: Origin -> Interchange */}
-      <LegRouteTrack
-        ariaLabel={`First train route from ${trip.origin} to ${trip.interchange}.`}
-        stops={leg1Stops}
-        segments={leg1Segments}
-        trainPercent={leg1TrainPct}
-        positionConfirmed={model.positionConfirmed}
-        positionLabel={model.positionLabel}
-        selectedStopId={selectedStopId}
-        onSelectStop={handleToggleStop}
-        sliderId="route-station-slider-leg1"
-        tripKey={`${trip.tripId}-leg1`}
-      />
-
-      {/* Little visual gap between Leg 1 and Leg 2 */}
+      {/* Sliding Leg 1 / Leg 2 switcher above station window */}
       {leg2Stops.length >= 2 && (
-        <>
-          <div style={{ height: '14px' }} aria-hidden="true" />
-          <LegRouteTrack
-            ariaLabel={`Second train route from ${trip.interchange} to ${trip.destination}.`}
-            stops={leg2Stops}
-            segments={leg2Segments}
-            trainPercent={leg2TrainPct}
-            positionConfirmed={model.positionConfirmed}
-            positionLabel={model.positionLabel}
-            selectedStopId={selectedStopId}
-            onSelectStop={handleToggleStop}
-            sliderId="route-station-slider-leg2"
-            tripKey={`${trip.tripId}-leg2`}
+        <div className="leg-switch-wrap" role="tablist" aria-label="Choose journey leg">
+          <div
+            className={activeLeg === 'leg2' ? 'leg-switch-thumb is-leg2' : 'leg-switch-thumb'}
+            aria-hidden="true"
           />
-        </>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeLeg === 'leg1'}
+            className={activeLeg === 'leg1' ? 'leg-switch-btn is-active' : 'leg-switch-btn'}
+            onClick={() => setActiveLeg('leg1')}
+          >
+            Leg 1 · {trip.origin} → {trip.interchange}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeLeg === 'leg2'}
+            className={activeLeg === 'leg2' ? 'leg-switch-btn is-active' : 'leg-switch-btn'}
+            onClick={() => setActiveLeg('leg2')}
+          >
+            Leg 2 · {trip.interchange} → {trip.destination}
+          </button>
+        </div>
+      )}
+
+      {/* Active Leg Station Window with pixel-accurate slider */}
+      {activeLeg === 'leg1' || leg2Stops.length < 2 ? (
+        <LegRouteTrack
+          key="leg1"
+          ariaLabel={`First train route from ${trip.origin} to ${trip.interchange}.`}
+          stops={leg1Stops}
+          segments={leg1Segments}
+          trainPercent={leg1TrainPct}
+          positionConfirmed={model.positionConfirmed}
+          positionLabel={model.positionLabel}
+          selectedStopId={selectedStopId}
+          onSelectStop={handleToggleStop}
+          sliderId="route-station-slider-leg1"
+          tripKey={`${trip.tripId}-leg1`}
+        />
+      ) : (
+        <LegRouteTrack
+          key="leg2"
+          ariaLabel={`Second train route from ${trip.interchange} to ${trip.destination}.`}
+          stops={leg2Stops}
+          segments={leg2Segments}
+          trainPercent={leg2TrainPct}
+          positionConfirmed={model.positionConfirmed}
+          positionLabel={model.positionLabel}
+          selectedStopId={selectedStopId}
+          onSelectStop={handleToggleStop}
+          sliderId="route-station-slider-leg2"
+          tripKey={`${trip.tripId}-leg2`}
+        />
       )}
 
       {/* Interchange Transfer Summary & Missing Intermediate Stops Note */}
