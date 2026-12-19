@@ -3,9 +3,15 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { StaticCatalogLoader } from '../connection-engine/static-catalog-loader.ts';
 import { buildTripPack, completeTrip, createTrip, createTripFromSelection, getTrip, listCorridorTrains, listStations, recordObservation, removeSmsOptIn, startExpiryCleanupScheduler, updateTripPreferences, upsertSmsOptIn } from './service.ts';
+import { AugmentedCatalogSource } from './augmented-catalog.ts';
 import { createStore } from './store.ts';
 import { MockSmsSender } from './notifier.ts';
 import { SnsSmsSender } from './sns-notifier.ts';
+import {
+  fetchIrctcCorridorTrains,
+  fetchIrctcTrainSchedule,
+  isIrctcCatalogConfigured,
+} from './irctc-catalog.ts';
 import type { Trip } from '../domain/index.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -35,7 +41,7 @@ async function readBody(req: http.IncomingMessage): Promise<any> {
 function notFound(res: http.ServerResponse) { json(res, 404, { error: 'Not found' }); }
 
 export function createApiServer(opts?: { store?: ReturnType<typeof createStore>; notifier?: MockSmsSender | SnsSmsSender; catalog?: StaticCatalogLoader }) {
-  const catalog = opts?.catalog ?? defaultCatalog;
+  const catalog = new AugmentedCatalogSource(opts?.catalog ?? defaultCatalog);
   const store = opts?.store ?? createStore();
   const notifier = opts?.notifier ?? (process.env.SMS_PROVIDER === 'sns' ? new SnsSmsSender() : new MockSmsSender());
   return http.createServer(async (req, res) => {
@@ -61,11 +67,58 @@ export function createApiServer(opts?: { store?: ReturnType<typeof createStore>;
       const to = url.searchParams.get('to') ?? '';
       return json(res, 200, { trains: listCorridorTrains(catalog, from, to) });
     }
+    if (method === 'GET' && url.pathname === '/api/catalog/corridor') {
+      const from = (url.searchParams.get('from') ?? '').trim();
+      const to = (url.searchParams.get('to') ?? '').trim();
+      if (!from || !to) return json(res, 400, { error: 'Missing from or to station code' });
+      if (!isIrctcCatalogConfigured()) {
+        return json(res, 200, { source: 'irctc', available: false, trains: [] });
+      }
+      try {
+        const trains = await fetchIrctcCorridorTrains(from, to, {
+          date: url.searchParams.get('date') ?? undefined,
+        });
+        return json(res, 200, { source: 'irctc', available: true, trains });
+      } catch (error) {
+        return json(res, 200, {
+          source: 'irctc',
+          available: true,
+          trains: [],
+          error: error instanceof Error ? error.message : 'irctc.dev catalog unavailable',
+        });
+      }
+    }
+    const catalogTrainMatch = url.pathname.match(/^\/api\/catalog\/trains\/([^/]+)$/);
+    if (method === 'GET' && catalogTrainMatch) {
+      const trainNumber = decodeURIComponent(catalogTrainMatch[1]).trim();
+      if (!trainNumber) return json(res, 400, { error: 'Missing train number' });
+      if (!isIrctcCatalogConfigured()) {
+        return json(res, 200, { source: 'irctc', available: false, schedule: null });
+      }
+      try {
+        const schedule = await fetchIrctcTrainSchedule(trainNumber);
+        return json(res, 200, { source: 'irctc', available: true, schedule });
+      } catch (error) {
+        return json(res, 200, {
+          source: 'irctc',
+          available: true,
+          schedule: null,
+          error: error instanceof Error ? error.message : 'irctc.dev catalog unavailable',
+        });
+      }
+    }
 
     if (method === 'POST' && url.pathname === '/api/trips') {
       const body = await readBody(req) as any;
       // Selection-based create (server computes trip). Also accepts full Trip for compatibility.
       if (body?.origin && body?.interchange && body?.destination && body?.leg1TrainNumber && body?.leg2TrainNumber) {
+        await catalog.prepareForTripSelection({
+          origin: body.origin,
+          interchange: body.interchange,
+          destination: body.destination,
+          leg1TrainNumber: body.leg1TrainNumber,
+          leg2TrainNumber: body.leg2TrainNumber,
+        });
         const result = createTripFromSelection(store, catalog, {
           origin: body.origin,
           interchange: body.interchange,
@@ -85,6 +138,7 @@ export function createApiServer(opts?: { store?: ReturnType<typeof createStore>;
         return json(res, 201, { tripId: result.trip.tripId, pack });
       }
       if (!body?.tripId || !body?.leg1?.trainNumber || !body?.leg2?.trainNumber) return json(res, 400, { error: 'Invalid trip payload' });
+      await catalog.prepareForTripRecord(body as Trip);
       createTrip(store, body as Trip, nowIso);
       const pack = await buildTripPack(store, catalog, body.tripId, nowIso, { refreshLive: true, notifier });
       return json(res, 201, { tripId: body.tripId, pack });
@@ -98,6 +152,7 @@ export function createApiServer(opts?: { store?: ReturnType<typeof createStore>;
         alertThresholdMinutes: body?.alertThresholdMinutes,
       }, nowIso);
       if (!updated) return json(res, 404, { error: 'Trip not found' });
+      await catalog.prepareForTripRecord(updated);
       const pack = await buildTripPack(store, catalog, updated.tripId, nowIso, { refreshLive: false, notifier });
       return json(res, 200, { ok: true, pack });
     }
@@ -105,7 +160,10 @@ export function createApiServer(opts?: { store?: ReturnType<typeof createStore>;
     const packMatch = url.pathname.match(/^\/api\/trips\/([^/]+)\/pack$/);
     if (method === 'GET' && packMatch) {
       const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
-      const pack = await buildTripPack(store, catalog, decodeURIComponent(packMatch[1]), nowIso, { refreshLive: refresh, notifier });
+      const tripId = decodeURIComponent(packMatch[1]);
+      const existingTrip = getTrip(store, tripId, nowIso);
+      if (existingTrip) await catalog.prepareForTripRecord(existingTrip);
+      const pack = await buildTripPack(store, catalog, tripId, nowIso, { refreshLive: refresh, notifier });
       if (!pack) return json(res, 404, { error: 'Trip not found' });
       return json(res, 200, pack);
     }
@@ -114,6 +172,8 @@ export function createApiServer(opts?: { store?: ReturnType<typeof createStore>;
     if (smsMatch && method === 'POST') {
       const body = await readBody(req) as { phoneE164?: string; consent?: boolean };
       const tripId = decodeURIComponent(smsMatch[1]);
+      const existingTrip = getTrip(store, tripId, nowIso);
+      if (existingTrip) await catalog.prepareForTripRecord(existingTrip);
       const result = upsertSmsOptIn(store, tripId, body.phoneE164 ?? '', Boolean(body.consent), nowIso);
       if (!result.ok) return json(res, 400, { error: result.error });
       // Build pack (no forced live refresh) so server can immediately evaluate/send SMS if already at risk.
@@ -174,5 +234,11 @@ export function startApiServer(port = Number(process.env.PORT ?? 8787)) {
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isMain) {
+  try {
+    const proc = process as NodeJS.Process & { loadEnvFile?: (filePath?: string) => void };
+    proc.loadEnvFile?.(path.join(repoRoot, '.env'));
+  } catch {
+    // .env is optional; environment variables may also be supplied by the shell.
+  }
   startApiServer();
 }

@@ -75,6 +75,7 @@ function LegRouteTrack({
   tripKey,
 }: LegTrackProps) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const [scrollLeftPx, setScrollLeftPx] = useState(0);
   const [maxScrollPx, setMaxScrollPx] = useState(0);
 
@@ -84,9 +85,17 @@ function LegRouteTrack({
 
   useEffect(() => {
     const el = scrollerRef.current;
-    if (!el || el.scrollWidth <= el.clientWidth || trainPercent === null) return;
-    const targetCenter = (trainPercent / 100) * el.scrollWidth;
-    const desiredLeft = Math.max(0, Math.min(el.scrollWidth - el.clientWidth, targetCenter - el.clientWidth / 2));
+    const stage = stageRef.current;
+    if (!el || !stage || el.scrollWidth <= el.clientWidth + 1 || trainPercent === null) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const stageRect = stage.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    const stageLeftInContent = stageRect.left - elRect.left + el.scrollLeft;
+    const markerCenterPx = stageLeftInContent + (trainPercent / 100) * stageRect.width;
+    const desiredLeft = Math.max(
+      0,
+      Math.min(maxScroll, markerCenterPx - el.clientWidth / 2)
+    );
     const reducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -179,7 +188,7 @@ function LegRouteTrack({
           </div>
 
           {/* Segmented Horizontal Track + Dots + White Square Train Marker */}
-          <div className="route-track-stage">
+          <div className="route-track-stage" ref={stageRef}>
             <div className="route-track" aria-hidden="true">
               {segments.map((seg) => (
                 <div
@@ -232,7 +241,7 @@ function LegRouteTrack({
             {trainPercent !== null && (
               <div
                 className="route-train-carrier"
-                style={{ transform: `translateX(${trainPercent}%)` }}
+                style={{ left: `${trainPercent}%` }}
                 aria-hidden="true"
               >
                 <div

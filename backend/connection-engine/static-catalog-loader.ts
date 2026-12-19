@@ -2,7 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { StationMetadata, TrainSchedule } from '../domain/index.ts';
 
-export class StaticCatalogLoader {
+export interface CatalogSource {
+  getStations(): StationMetadata[];
+  getTrainNumbersAtStation(stationCode: string): string[];
+  getTrainSchedule(trainNumber: string): TrainSchedule | null;
+  getCorridorSchedules(fromStation: string, toStation: string): TrainSchedule[];
+}
+
+export class StaticCatalogLoader implements CatalogSource {
   private readonly baseDir: string;
   private stationsCache: StationMetadata[] | null = null;
   private stationTrainsCache: Record<string, string[]> | null = null;

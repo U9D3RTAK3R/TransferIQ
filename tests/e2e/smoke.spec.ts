@@ -1,12 +1,15 @@
 import { test, expect } from '@playwright/test';
 
 test.describe('TransferIQ smoke flow', () => {
-  test('loads topbar, station catalog, and connection alerts card', async ({ page }) => {
+  test('loads topbar, station catalog, and topbar alert menus', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'TransferIQ' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Plan your trip' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Will you make your connection?' })).toBeVisible();
+    await page.getByRole('button', { name: 'Alerts' }).click();
     await expect(page.getByRole('heading', { name: 'Connection alerts' })).toBeVisible();
+    await page.getByRole('button', { name: 'Alert history' }).click();
+    await expect(page.getByRole('heading', { name: 'Alert history' })).toBeVisible();
   });
 
   test('selects stations, evaluates trip, and shows split Leg 1 / Leg 2 route tracks', async ({ page }) => {

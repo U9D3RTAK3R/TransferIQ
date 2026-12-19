@@ -24,6 +24,7 @@ import {
   fetchCorridorSchedules,
   fetchScheduleShard,
   loadDataMeetCatalog,
+  setBackendCatalogAvailability,
   type StaticCatalogSummary,
 } from './data/static-catalog-client';
 import {
@@ -643,7 +644,7 @@ export function App() {
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
 
   const celebrationRef = useRef<CelebrationBurstHandle | null>(null);
-  const alertCardRef = useRef<HTMLElement | null>(null);
+  const [openTopbarPanel, setOpenTopbarPanel] = useState<'alerts' | 'history' | null>(null);
   const dynamicAlertStateRef = useRef<TripAlertState | null>(null);
   const lastAutoAlertSignalRef = useRef('');
   const lastAutoSuppressedLogRef = useRef('');
@@ -682,6 +683,26 @@ export function App() {
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [isCalendarOpen]);
+
+  useEffect(() => {
+    if (!openTopbarPanel) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.('.topbar-panel, .topbar-menu-trigger')) return;
+      setOpenTopbarPanel(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpenTopbarPanel(null);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openTopbarPanel]);
 
   const calendarCells = useMemo(
     () => buildCalendarGrid(calendarMonth.year, calendarMonth.month),
@@ -727,8 +748,15 @@ export function App() {
   // Check backend /api/health and auto-restore active non-expired trip on cold reload
   useEffect(() => {
     void checkServerHealth()
-      .then((res) => setServerHealthy(Boolean(res.ok)))
-      .catch(() => setServerHealthy(false));
+      .then((res) => {
+        const ok = Boolean(res.ok);
+        setServerHealthy(ok);
+        setBackendCatalogAvailability(ok);
+      })
+      .catch(() => {
+        setServerHealthy(false);
+        setBackendCatalogAvailability(false);
+      });
 
     try {
       const raw = localStorage.getItem('transferiq:last_pack_v2');
@@ -2149,12 +2177,8 @@ export function App() {
     setAlertStatusMessage(null);
   };
 
-  const handleJumpToAlerts = () => {
-    const target = alertCardRef.current;
-    if (!target) return;
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
-    target.focus({ preventScroll: true });
+  const handleOpenAlertsPanel = () => {
+    setOpenTopbarPanel('alerts');
   };
 
   const nextFallback = activeFallbacks[0] ?? null;
@@ -2205,7 +2229,7 @@ export function App() {
 
   // Sync active trip to backend-recover API (POST /api/trips)
   useEffect(() => {
-    if (!trip || !areAllTrainIdentitiesReady || isBrowserOffline) {
+    if (!trip || !areAllTrainIdentitiesReady || isBrowserOffline || serverHealthy !== true) {
       if (!trip) setServerPack(null);
       return;
     }
@@ -2240,7 +2264,7 @@ export function App() {
       .catch((err) => {
         console.error('[TransferIQ] Backend trip sync error:', err);
       });
-  }, [trip, isLeg1AfterLeg2, areAllTrainIdentitiesReady, isBrowserOffline, dynamicPolicy?.transferMinutes, dynamicPolicy?.thresholdMinutes]);
+  }, [trip, isLeg1AfterLeg2, areAllTrainIdentitiesReady, isBrowserOffline, serverHealthy, dynamicPolicy?.transferMinutes, dynamicPolicy?.thresholdMinutes]);
 
   // Sync preferences when dynamicPolicy changes on an active server trip
   useEffect(() => {
@@ -2543,12 +2567,329 @@ export function App() {
 
           <button
             type="button"
-            className="btn-toolbar"
-            onClick={handleJumpToAlerts}
+            className="btn-toolbar topbar-menu-trigger"
+            aria-haspopup="dialog"
+            aria-expanded={openTopbarPanel === 'alerts'}
+            aria-controls="topbar-alerts-panel"
+            onClick={() => setOpenTopbarPanel((current) => (current === 'alerts' ? null : 'alerts'))}
           >
-            Alerts
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+              <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+            </svg>
+            <span>Alerts</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-toolbar topbar-menu-trigger"
+            aria-haspopup="dialog"
+            aria-expanded={openTopbarPanel === 'history'}
+            aria-controls="topbar-history-panel"
+            onClick={() => setOpenTopbarPanel((current) => (current === 'history' ? null : 'history'))}
+          >
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+              <path d="M3 3v5h5" />
+              <path d="M12 7v5l3 2" />
+            </svg>
+            <span>Alert history</span>
           </button>
         </div>
+
+        {openTopbarPanel === 'alerts' && (
+          <div
+            id="topbar-alerts-panel"
+            className="topbar-panel"
+            role="dialog"
+            aria-label="Connection alerts"
+          >
+            <div className="topbar-panel-head">
+              <h2>Connection alerts</h2>
+              <div className="controls-row">
+                <span className={alertStatusBadge.className}>{alertStatusBadge.label}</span>
+                <button
+                  type="button"
+                  className="btn-toolbar topbar-panel-close"
+                  aria-label="Close connection alerts"
+                  onClick={() => setOpenTopbarPanel(null)}
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+
+            <div className="topbar-panel-body">
+              <div className="controls-row">
+                {browserPermission === 'default' && (
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => void handleEnableBrowserAlerts()}
+                  >
+                    Enable browser alerts
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => void handleSendTestAlert()}
+                >
+                  Send test alert
+                </button>
+                {serverPack?.trip?.tripId && serverPack.trip.status === 'ACTIVE' && (
+                  <button
+                    type="button"
+                    className="btn-toolbar"
+                    onClick={() => void handleEndServerTrip()}
+                  >
+                    {isBrowserOffline ? 'End trip (queue delete)' : 'End trip (delete server records)'}
+                  </button>
+                )}
+              </div>
+
+              <div className="field-group" style={{ marginTop: 'var(--space-3)' }}>
+                <div className="group-legend">
+                  Server SMS alerts
+                  {serverHealthy === true ? ' · API online' : serverHealthy === false ? ' · API offline' : ''}
+                  {pendingActions.length > 0 ? ` (${pendingActions.length} queued)` : ''}
+                </div>
+                {pendingActions.length > 0 && (
+                  <p className="helper-text" role="status">
+                    Queued for sync when back online:{' '}
+                    {pendingActions
+                      .map((a) =>
+                        a.type === 'sms_opt_in'
+                          ? 'SMS opt-in'
+                          : a.type === 'sms_opt_out'
+                            ? 'SMS opt-out'
+                            : 'End trip'
+                      )
+                      .join(' · ')}
+                  </p>
+                )}
+                <label style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={smsEnabled}
+                    onChange={(e) => void handleSmsToggle(e.target.checked)}
+                    disabled={smsBusy || !serverPack?.trip?.tripId}
+                  />
+                  <span>Enable offline SMS alerts for this trip (server-sent)</span>
+                </label>
+
+                {smsEnabled && (
+                  <>
+                    <div className="field-grid" style={{ marginTop: 'var(--space-2)' }}>
+                      <label>
+                        Mobile number (E.164)
+                        <input
+                          type="tel"
+                          placeholder="+919876543210"
+                          value={phone}
+                          onChange={(e) => setPhone(e.target.value)}
+                        />
+                      </label>
+                      <label style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 10, alignSelf: 'end', paddingBottom: 10 }}>
+                        <input
+                          type="checkbox"
+                          checked={rememberPhone}
+                          onChange={(e) => setRememberPhone(e.target.checked)}
+                        />
+                        <span>Remember on this device</span>
+                      </label>
+                    </div>
+                    <div className="controls-row" style={{ marginTop: 'var(--space-2)' }}>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        disabled={smsBusy || !serverPack?.trip?.tripId}
+                        onClick={() => void handleSaveSms()}
+                      >
+                        {smsBusy ? 'Saving…' : isBrowserOffline ? 'Queue SMS opt-in' : 'Save SMS opt-in (server)'}
+                      </button>
+                      <button type="button" className="btn-toolbar" onClick={handleForgetPhone}>
+                        Forget saved number
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {smsMessage && (
+                  <p className="helper-text" role="status" style={{ marginTop: 'var(--space-2)' }}>
+                    {smsMessage}
+                  </p>
+                )}
+              </div>
+
+              <p className="helper-text" role="status">
+                {monitoringLine}
+              </p>
+
+              <p className="helper-text">
+                Alert decisions are automatic. The safety margin widens when live updates are patchy,
+                platforms change, or there is no nearby backup train, and repeated unchanged warnings
+                are held back.
+              </p>
+
+              {browserPermission === 'denied' && (
+                <p className="helper-text">
+                  Browser alerts are blocked. Allow notifications in your browser settings, or keep
+                  this tab open for in-app alerts.
+                </p>
+              )}
+
+              {alertStatusMessage && (
+                <p className="helper-text" role="status">
+                  {alertStatusMessage}
+                </p>
+              )}
+
+              {dynamicPolicy && (
+                <>
+                  <div className="policy-rules-summary tabular-nums">
+                    <div>
+                      <span className="detail-k">Transfer time</span>
+                      <span className="detail-v">{dynamicPolicy.transferMinutes} min</span>
+                    </div>
+                    <div>
+                      <span className="detail-k">Alert under</span>
+                      <span className="detail-v">{dynamicPolicy.thresholdMinutes} min spare</span>
+                    </div>
+                    <div>
+                      <span className="detail-k">Live checking</span>
+                      <span className="detail-v">{isInsideAlertWindow ? 'Active' : 'Waiting'}</span>
+                    </div>
+                  </div>
+                  <p className="helper-text">
+                    Changing trains at {trip?.interchange ?? 'the change station'} needs about{' '}
+                    {dynamicPolicy.transferMinutes} min: {dynamicPolicy.factors.baseTransferMinutes} min
+                    station estimate + {dynamicPolicy.factors.platformTransferPenalty} min platform
+                    change + {dynamicPolicy.factors.stationComplexityPenalty} min station size.{' '}
+                    {dynamicPolicy.factors.platformLabel}.
+                  </p>
+                  <p className="helper-text">
+                    Alert limit is {dynamicPolicy.thresholdMinutes} min spare:{' '}
+                    {dynamicPolicy.factors.baseHorizonMinutes} min base
+                    {dynamicPolicy.factors.thresholdReasons.length > 0
+                      ? ` · ${dynamicPolicy.factors.thresholdReasons.join(' · ')}`
+                      : ' · fresh live data, high confidence and a nearby backup train'}
+                    .
+                  </p>
+                </>
+              )}
+
+              {isConnectionThreatened && (
+                <div className="list-item">
+                  <div className="list-item-head">
+                    <strong>Next train you could take</strong>
+                    {nextFallback ? (
+                      <span className="badge badge-warning">Next option</span>
+                    ) : (
+                      <span className="badge state-unavailable">None found</span>
+                    )}
+                  </div>
+                  {nextFallback ? (
+                    <p className="muted">
+                      {nextFallback.trainNumber} {nextFallback.trainName} leaves{' '}
+                      {nextFallback.departureStation} at{' '}
+                      {formatIstTime(nextFallback.scheduledDepartureIso)} from Platform{' '}
+                      {nextFallback.platform ?? 'TBD'} and reaches {nextFallback.arrivalStation} at{' '}
+                      {formatIstTime(nextFallback.scheduledArrivalIso)}.
+                    </p>
+                  ) : (
+                    <p className="muted">
+                      No later train was found from {trip?.interchange ?? 'your change station'} on this
+                      date.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {openTopbarPanel === 'history' && (
+          <div
+            id="topbar-history-panel"
+            className="topbar-panel"
+            role="dialog"
+            aria-label="Alert history"
+          >
+            <div className="topbar-panel-head">
+              <h2>Alert history</h2>
+              <div className="controls-row">
+                {alertHistory.length > 0 && (
+                  <button type="button" className="btn-toolbar" onClick={handleClearAlertHistory}>
+                    Clear history
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn-toolbar topbar-panel-close"
+                  aria-label="Close alert history"
+                  onClick={() => setOpenTopbarPanel(null)}
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+
+            <div aria-live="polite">
+              {alertHistory.length === 0 ? (
+                <div className="empty-state">
+                  <p>
+                    No alerts yet. When live updates show your connection is at risk, the alert and
+                    the reason appear here, even after you reload the page.
+                  </p>
+                </div>
+              ) : (
+                alertHistory.slice(0, 8).map((a) => (
+                  <div key={a.id} className="list-item">
+                    <div className="list-item-head">
+                      <span
+                        className={
+                          a.shouldNotify ? 'badge badge-warning' : 'badge state-unavailable'
+                        }
+                      >
+                        {a.shouldNotify ? formatAlertTypeLabel(a.alertType) : 'Not sent'}
+                      </span>
+                      <span className="muted tabular-nums">
+                        {formatIstTime(a.timestampIso, false)} ·{' '}
+                        {a.source === 'auto' ? 'Automatic' : 'Manual'} · {a.channelLabel}
+                      </span>
+                    </div>
+                    <p className="muted">
+                      {a.shouldNotify
+                        ? a.body
+                        : (a.suppressedReason ?? a.triggerReason ?? 'Not sent.')}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
         </header>
       </div>
 
@@ -3022,7 +3363,7 @@ export function App() {
                     className={
                       browserPermission === 'granted' ? 'btn-toolbar' : 'btn-primary'
                     }
-                    onClick={handleJumpToAlerts}
+                    onClick={handleOpenAlertsPanel}
                   >
                     {browserPermission === 'default'
                       ? 'Enable browser alerts'
@@ -3326,247 +3667,6 @@ export function App() {
           </div>
         </section>
 
-        {/* Always-visible alert sender and history */}
-        <section
-          ref={alertCardRef}
-          id="connection-alerts"
-          className="card alerts-card"
-          aria-labelledby="alerts-heading"
-          tabIndex={-1}
-        >
-          <div className="card-header-strip">
-            <h2 id="alerts-heading">Connection alerts</h2>
-            <div className="controls-row">
-              <span className={alertStatusBadge.className}>{alertStatusBadge.label}</span>
-              {alertHistory.length > 0 && (
-                <button type="button" className="btn-toolbar" onClick={handleClearAlertHistory}>
-                  Clear history
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="controls-row" style={{ marginTop: 'var(--space-3)' }}>
-            {browserPermission === 'default' && (
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={() => void handleEnableBrowserAlerts()}
-              >
-                Enable browser alerts
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => void handleSendTestAlert()}
-            >
-              Send test alert
-            </button>
-            {serverPack?.trip?.tripId && serverPack.trip.status === 'ACTIVE' && (
-              <button
-                type="button"
-                className="btn-toolbar"
-                onClick={() => void handleEndServerTrip()}
-              >
-                {isBrowserOffline ? 'End trip (queue delete)' : 'End trip (delete server records)'}
-              </button>
-            )}
-          </div>
-
-          <div className="field-group" style={{ marginTop: 'var(--space-3)' }}>
-            <div className="group-legend">
-              Server SMS alerts
-              {serverHealthy === true ? ' · API online' : serverHealthy === false ? ' · API offline' : ''}
-              {pendingActions.length > 0 ? ` (${pendingActions.length} queued)` : ''}
-            </div>
-            {pendingActions.length > 0 && (
-              <p className="helper-text" role="status">
-                Queued for sync when back online:{' '}
-                {pendingActions
-                  .map((a) =>
-                    a.type === 'sms_opt_in'
-                      ? 'SMS opt-in'
-                      : a.type === 'sms_opt_out'
-                        ? 'SMS opt-out'
-                        : 'End trip'
-                  )
-                  .join(' · ')}
-              </p>
-            )}
-            <label style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={smsEnabled}
-                onChange={(e) => void handleSmsToggle(e.target.checked)}
-                disabled={smsBusy || !serverPack?.trip?.tripId}
-              />
-              <span>Enable offline SMS alerts for this trip (server-sent)</span>
-            </label>
-
-            {smsEnabled && (
-              <>
-                <div className="field-grid" style={{ marginTop: 'var(--space-2)' }}>
-                  <label>
-                    Mobile number (E.164)
-                    <input
-                      type="tel"
-                      placeholder="+919876543210"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                    />
-                  </label>
-                  <label style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 10, alignSelf: 'end', paddingBottom: 10 }}>
-                    <input
-                      type="checkbox"
-                      checked={rememberPhone}
-                      onChange={(e) => setRememberPhone(e.target.checked)}
-                    />
-                    <span>Remember on this device</span>
-                  </label>
-                </div>
-                <div className="controls-row" style={{ marginTop: 'var(--space-2)' }}>
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    disabled={smsBusy || !serverPack?.trip?.tripId}
-                    onClick={() => void handleSaveSms()}
-                  >
-                    {smsBusy ? 'Saving…' : isBrowserOffline ? 'Queue SMS opt-in' : 'Save SMS opt-in (server)'}
-                  </button>
-                  <button type="button" className="btn-toolbar" onClick={handleForgetPhone}>
-                    Forget saved number
-                  </button>
-                </div>
-              </>
-            )}
-
-            {smsMessage && (
-              <p className="helper-text" role="status" style={{ marginTop: 'var(--space-2)' }}>
-                {smsMessage}
-              </p>
-            )}
-          </div>
-
-          <p className="helper-text" role="status">
-            {monitoringLine}
-          </p>
-
-          <p className="helper-text">
-            Alert decisions are automatic. The safety margin widens when live updates are patchy,
-            platforms change, or there is no nearby backup train, and repeated unchanged warnings
-            are held back.
-          </p>
-
-          {browserPermission === 'denied' && (
-            <p className="helper-text">
-              Browser alerts are blocked. Allow notifications in your browser settings, or keep
-              this tab open for in-app alerts.
-            </p>
-          )}
-
-          {alertStatusMessage && (
-            <p className="helper-text" role="status">
-              {alertStatusMessage}
-            </p>
-          )}
-
-          {dynamicPolicy && (
-            <>
-              <div className="policy-rules-summary tabular-nums">
-                <div>
-                  <span className="detail-k">Transfer time</span>
-                  <span className="detail-v">{dynamicPolicy.transferMinutes} min</span>
-                </div>
-                <div>
-                  <span className="detail-k">Alert under</span>
-                  <span className="detail-v">{dynamicPolicy.thresholdMinutes} min spare</span>
-                </div>
-                <div>
-                  <span className="detail-k">Live checking</span>
-                  <span className="detail-v">{isInsideAlertWindow ? 'Active' : 'Waiting'}</span>
-                </div>
-              </div>
-              <p className="helper-text">
-                Changing trains at {trip?.interchange ?? 'the change station'} needs about{' '}
-                {dynamicPolicy.transferMinutes} min: {dynamicPolicy.factors.baseTransferMinutes} min
-                station estimate + {dynamicPolicy.factors.platformTransferPenalty} min platform
-                change + {dynamicPolicy.factors.stationComplexityPenalty} min station size.{' '}
-                {dynamicPolicy.factors.platformLabel}.
-              </p>
-              <p className="helper-text">
-                Alert limit is {dynamicPolicy.thresholdMinutes} min spare:{' '}
-                {dynamicPolicy.factors.baseHorizonMinutes} min base
-                {dynamicPolicy.factors.thresholdReasons.length > 0
-                  ? ` · ${dynamicPolicy.factors.thresholdReasons.join(' · ')}`
-                  : ' · fresh live data, high confidence and a nearby backup train'}
-                .
-              </p>
-            </>
-          )}
-
-          {isConnectionThreatened && (
-            <div className="list-item">
-              <div className="list-item-head">
-                <strong>Next train you could take</strong>
-                {nextFallback ? (
-                  <span className="badge badge-warning">Next option</span>
-                ) : (
-                  <span className="badge state-unavailable">None found</span>
-                )}
-              </div>
-              {nextFallback ? (
-                <p className="muted">
-                  {nextFallback.trainNumber} {nextFallback.trainName} leaves{' '}
-                  {nextFallback.departureStation} at{' '}
-                  {formatIstTime(nextFallback.scheduledDepartureIso)} from Platform{' '}
-                  {nextFallback.platform ?? 'TBD'} and reaches {nextFallback.arrivalStation} at{' '}
-                  {formatIstTime(nextFallback.scheduledArrivalIso)}.
-                </p>
-              ) : (
-                <p className="muted">
-                  No later train was found from {trip?.interchange ?? 'your change station'} on this
-                  date.
-                </p>
-              )}
-            </div>
-          )}
-
-          <h3 className="section-subtitle">Alert history</h3>
-          <div aria-live="polite">
-            {alertHistory.length === 0 ? (
-              <div className="empty-state">
-                <p>
-                  No alerts yet. When live updates show your connection is at risk, the alert and
-                  the reason appear here, even after you reload the page.
-                </p>
-              </div>
-            ) : (
-              alertHistory.slice(0, 8).map((a) => (
-                <div key={a.id} className="list-item">
-                  <div className="list-item-head">
-                    <span
-                      className={
-                        a.shouldNotify ? 'badge badge-warning' : 'badge state-unavailable'
-                      }
-                    >
-                      {a.shouldNotify ? formatAlertTypeLabel(a.alertType) : 'Not sent'}
-                    </span>
-                    <span className="muted tabular-nums">
-                      {formatIstTime(a.timestampIso, false)} ·{' '}
-                      {a.source === 'auto' ? 'Automatic' : 'Manual'} · {a.channelLabel}
-                    </span>
-                  </div>
-                  <p className="muted">
-                    {a.shouldNotify
-                      ? a.body
-                      : (a.suppressedReason ?? a.triggerReason ?? 'Not sent.')}
-                  </p>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
       </main>
     </div>
   );

@@ -11,7 +11,7 @@ import {
 } from '../domain/index.ts';
 import { fetchLiveObservation } from './live.ts';
 import { findFallbackServices } from '../connection-engine/fallback-search.ts';
-import { StaticCatalogLoader } from '../connection-engine/static-catalog-loader.ts';
+import type { CatalogSource } from '../connection-engine/static-catalog-loader.ts';
 import { buildIstIsoTimestamp } from '../domain/index.ts';
 import { getLatestObservation, maskPhone, obsKey, putObservation, type AppStore } from './store.ts';
 import type { TripContactRecord, TripPackViewModel, TripRecord } from './types.ts';
@@ -34,7 +34,7 @@ function buildTripRecord(input: Trip, nowIso: string): TripRecord {
   };
 }
 
-function stationMetaFromCatalog(catalog: StaticCatalogLoader, trip: TripRecord): StationMetadata {
+function stationMetaFromCatalog(catalog: CatalogSource, trip: TripRecord): StationMetadata {
   const fromCatalog = catalog.getStations().find((s) => s.code === trip.interchange);
   if (fromCatalog) return fromCatalog;
   return {
@@ -48,11 +48,11 @@ function stationMetaFromCatalog(catalog: StaticCatalogLoader, trip: TripRecord):
   };
 }
 
-export function listStations(catalog: StaticCatalogLoader) {
+export function listStations(catalog: CatalogSource) {
   return catalog.getStations().map((s) => ({ code: s.code, name: s.name }));
 }
 
-export function listCorridorTrains(catalog: StaticCatalogLoader, from: string, to: string) {
+export function listCorridorTrains(catalog: CatalogSource, from: string, to: string) {
   const fromCode = from.trim().toUpperCase();
   const toCode = to.trim().toUpperCase();
   if (!fromCode || !toCode || fromCode === toCode) return [];
@@ -100,7 +100,7 @@ function istDateFromIso(iso: string | undefined, fallbackDate: string): string {
   return `${y}-${m}-${d}`;
 }
 
-export function createTripFromSelection(store: AppStore, catalog: StaticCatalogLoader, input: CreateTripSelection, nowIso = new Date().toISOString()): { ok: true; trip: TripRecord } | { ok: false; error: string } {
+export function createTripFromSelection(store: AppStore, catalog: CatalogSource, input: CreateTripSelection, nowIso = new Date().toISOString()): { ok: true; trip: TripRecord } | { ok: false; error: string } {
   const { origin, interchange, destination, travelDate, leg1TrainNumber, leg2TrainNumber } = input;
   if (!origin || !interchange || !destination || !travelDate || !leg1TrainNumber || !leg2TrainNumber) {
     return { ok: false, error: 'Missing required fields' };
@@ -265,7 +265,7 @@ export function getNotificationState(store: AppStore, tripId: string) {
   };
 }
 
-function schedulesForTrip(catalog: StaticCatalogLoader, trip: TripRecord): TrainSchedule[] {
+function schedulesForTrip(catalog: CatalogSource, trip: TripRecord): TrainSchedule[] {
   const nums = [trip.leg1.trainNumber, trip.leg2.trainNumber];
   const out: TrainSchedule[] = [];
   for (const n of nums) { const s = catalog.getTrainSchedule(n); if (s) out.push(s); }
@@ -290,7 +290,7 @@ export async function refreshTripLiveObservations(store: AppStore, trip: TripRec
 
 export async function buildTripPack(
   store: AppStore,
-  catalog: StaticCatalogLoader,
+  catalog: CatalogSource,
   tripId: string,
   nowIso = new Date().toISOString(),
   options: { refreshLive?: boolean; notifier?: Notifier } = {},

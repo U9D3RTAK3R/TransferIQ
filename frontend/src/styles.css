@@ -93,15 +93,46 @@
   --nb-ink: #f6f1e7;
   --nb-muted: #cbd5e1;
   --nb-focus-ring: #38bdf8;
-  --nb-shadow: 5px 5px 0 0 #000000;
-  --nb-shadow-md: 4px 4px 0 0 #000000;
-  --nb-shadow-sm: 3px 3px 0 0 #000000;
-  --nb-shadow-xs: 2px 2px 0 0 #000000;
-  --nb-border: 3px solid #000000;
-  --nb-border-control: 2.5px solid #000000;
-  --nb-border-thin: 2px solid #000000;
+  --nb-shadow: 5px 5px 0 0 #f6f1e7;
+  --nb-shadow-md: 4px 4px 0 0 #f6f1e7;
+  --nb-shadow-sm: 3px 3px 0 0 #f6f1e7;
+  --nb-shadow-xs: 2px 2px 0 0 #f6f1e7;
+  --nb-border: 3px solid #f6f1e7;
+  --nb-border-control: 2.5px solid #f6f1e7;
+  --nb-border-thin: 2px solid #f6f1e7;
   --nb-neutral-soft: #2a3140;
   --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23f6f1e7' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+}
+
+/* Keep dark ink borders/shadows on light-filled chips, banners and buttons */
+:root[data-theme='dark'] .verdict-color-block,
+:root[data-theme='dark'] .connection-toast.is-warn {
+  border-color: #111111;
+  box-shadow: 4px 4px 0 0 #111111;
+}
+
+:root[data-theme='dark'] .banner-warning,
+:root[data-theme='dark'] .banner.offline,
+:root[data-theme='dark'] .banner-info,
+:root[data-theme='dark'] .banner-error,
+:root[data-theme='dark'] .btn-urgent,
+:root[data-theme='dark'] button[aria-pressed='true'] {
+  border-color: #111111;
+  box-shadow: 3px 3px 0 0 #111111;
+}
+
+:root[data-theme='dark'] .legend-on-time,
+:root[data-theme='dark'] .legend-little-late,
+:root[data-theme='dark'] .legend-very-late,
+:root[data-theme='dark'] .delay-tilt-tag,
+:root[data-theme='dark'] .rail-dot.is-hub,
+:root[data-theme='dark'] .route-stop-label.is-interchange,
+:root[data-theme='dark'] .route-stop-label.is-selected {
+  border-color: #111111;
+}
+
+:root[data-theme='dark'] .route-stop-label.is-selected {
+  box-shadow: 2px 2px 0 0 #111111;
 }
 
 *,
@@ -198,6 +229,54 @@ code,
   border: var(--nb-border);
   border-radius: var(--nb-radius);
   box-shadow: var(--nb-shadow);
+}
+
+.topbar-panel {
+  position: absolute;
+  top: calc(100% + 12px);
+  right: var(--space-4);
+  z-index: var(--z-overlay);
+  width: min(620px, calc(100vw - 56px));
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-4);
+  background: var(--nb-surface);
+  border: var(--nb-border);
+  border-radius: var(--nb-radius);
+  box-shadow: var(--nb-shadow);
+  scrollbar-width: thin;
+  scrollbar-color: var(--nb-ink) var(--nb-surface-tint);
+}
+
+.topbar-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+  padding-bottom: var(--space-3);
+  margin-bottom: var(--space-3);
+  border-bottom: var(--nb-border-thin);
+}
+
+.topbar-panel-head h2 {
+  font-size: var(--text-lg);
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: -0.01em;
+}
+
+.topbar-panel-close {
+  min-width: 40px;
+  padding: 4px 10px;
+  font-size: var(--text-lg);
+  line-height: 1;
+}
+
+.topbar-panel-body {
+  display: flex;
+  flex-direction: column;
 }
 
 .brand {
@@ -1196,11 +1275,14 @@ button.route-station-dot:focus-visible {
 
 .route-train-carrier {
   position: absolute;
-  inset: 0;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0;
   z-index: 4;
   pointer-events: none;
-  will-change: transform;
-  transition: transform 260ms ease;
+  will-change: left;
+  transition: left 260ms ease;
 }
 
 .route-train-square {

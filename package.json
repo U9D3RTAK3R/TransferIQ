@@ -5,7 +5,7 @@
   "type": "module",
   "description": "TransferIQ (Fog Mode) - Train-connection risk alerts with resilient, offline journey information",
   "scripts": {
-    "dev": "vite frontend",
+    "dev": "node scripts/dev.mjs",
     "dev:web": "vite frontend",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p frontend/tsconfig.json",
     "test": "node --experimental-strip-types --test tests/unit/*.test.ts tests/integration/*.test.ts",
@@ -17,7 +17,7 @@
     "cdk:deploy": "npm run build:lambdas && cdk deploy --app \"node --experimental-strip-types infra/cdk-app.ts\" --output dist/cdk.out",
     "catalog:build": "node scripts/build-static-catalog.mjs",
     "dev:api": "node --experimental-strip-types backend/server/dev-api.ts",
-    "dev:all": "(npm run dev:api & npm run dev)",
+    "dev:all": "node scripts/dev.mjs",
     "test:unit": "node --experimental-strip-types --test tests/unit/*.test.ts",
     "test:integration": "node --experimental-strip-types --test tests/integration/*.test.ts"
   },
