@@ -19,9 +19,21 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export interface StationOption { code: string; name: string; }
 export interface CorridorTrain { trainNumber: string; trainName: string; departure: string | null; arrival: string | null; fromDayOffset: number; toDayOffset: number; }
 
+export async function checkServerHealth(): Promise<{ ok: boolean; serverTimeIso?: string }> {
+  return request<{ ok: boolean; serverTimeIso?: string }>('/api/health');
+}
+
 export async function getStations(): Promise<StationOption[]> {
-  const data = await request<{ stations: StationOption[] }>('/api/stations');
-  return data.stations;
+  try {
+    const data = await request<{ stations: StationOption[] }>('/api/stations');
+    if (Array.isArray(data.stations) && data.stations.length > 0) return data.stations;
+  } catch {
+    // Fallback to static public stations catalog if API server is unreachable
+  }
+  const res = await fetch('/data/stations.json');
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const list = (await res.json()) as Array<{ code: string; name: string }>;
+  return list.map((s) => ({ code: s.code, name: s.name }));
 }
 
 export async function getCorridorTrains(from: string, to: string): Promise<CorridorTrain[]> {
@@ -30,8 +42,18 @@ export async function getCorridorTrains(from: string, to: string): Promise<Corri
 }
 
 export async function createTrip(input: {
-  origin: string; interchange: string; destination: string; travelDate: string;
-  leg1TrainNumber: string; leg2TrainNumber: string; minTransferMinutes?: number; alertThresholdMinutes?: number;
+  origin: string;
+  interchange: string;
+  destination: string;
+  travelDate: string;
+  leg1TrainNumber: string;
+  leg2TrainNumber: string;
+  leg1DepartureIso?: string;
+  leg1ArrivalIso?: string;
+  leg2DepartureIso?: string;
+  leg2ArrivalIso?: string;
+  minTransferMinutes?: number;
+  alertThresholdMinutes?: number;
 }): Promise<{ tripId: string; pack: TripPackViewModel }> {
   return request('/api/trips', { method: 'POST', body: JSON.stringify(input) });
 }

@@ -39,17 +39,28 @@ export class StaticCatalogLoader {
   }
 
   /**
-   * Returns all candidate TrainSchedules that stop at both `fromStation` and `toStation`.
+   * Returns all candidate TrainSchedules that stop at both `fromStation` and `toStation`
+   * in forward travel order (`fromIdx < toIdx`), including trains whose terminal
+   * origin/destination extend beyond the requested corridor.
    */
   getCorridorSchedules(fromStation: string, toStation: string): TrainSchedule[] {
-    const fromSet = new Set(this.getTrainNumbersAtStation(fromStation));
-    const toList = this.getTrainNumbersAtStation(toStation);
+    const fromCode = fromStation.trim().toUpperCase();
+    const toCode = toStation.trim().toUpperCase();
+    if (!fromCode || !toCode || fromCode === toCode) return [];
+
+    const fromSet = new Set(this.getTrainNumbersAtStation(fromCode));
+    const toList = this.getTrainNumbersAtStation(toCode);
     const common = toList.filter((t) => fromSet.has(t));
 
     const results: TrainSchedule[] = [];
     for (const trainNumber of common) {
       const sched = this.getTrainSchedule(trainNumber);
-      if (sched) results.push(sched);
+      if (!sched) continue;
+      const fromIdx = sched.stops.findIndex((s) => s.stationCode.toUpperCase() === fromCode);
+      const toIdx = sched.stops.findIndex((s) => s.stationCode.toUpperCase() === toCode);
+      if (fromIdx >= 0 && toIdx >= 0 && fromIdx < toIdx) {
+        results.push(sched);
+      }
     }
     return results;
   }

@@ -1,0 +1,71 @@
+TransferIQ (backend-recover) — Frontend Changes Required (notedownv2.txt)
+=========================================================================
+
+Everything listed below requires edits inside frontend/ (skipped per your instruction
+to leave frontend/ untouched for now). All non-frontend backend improvements have
+already been completed inside ~/Desktop/TransferIQ/backend-recover/backend-recover/.
+
+1. Remove Direct frontend -> backend/* Imports (Strict Server-Driven Architecture)
+   - Files:
+     * frontend/src/App.tsx
+     * frontend/src/api/client.ts
+     * frontend/src/utils/route-gauge.ts
+     * frontend/src/components/UnifiedRouteGauge.tsx
+     * frontend/src/notifications/dynamic-alert-engine.ts
+     * frontend/src/notifications/alert-sender.ts
+     * frontend/src/offline/journey-pack-store.ts
+     * frontend/src/data/static-catalog-client.ts
+     * frontend/src/data/demo-catalog.ts
+   - What needs to change:
+     Replace direct imports from ../../backend/* with frontend/src/contracts.ts DTOs
+     and render risk evaluation, fallback options, and gauge stops purely from
+     serverPack (returned by /api/trips and /api/trips/{tripId}/pack).
+
+2. Wire Catalog Endpoints Instead of Local Static JSON
+   - Files:
+     * frontend/src/App.tsx
+     * frontend/src/api/server-client.ts (already has getStations() & getCorridorTrains())
+   - What needs to change:
+     Switch App.tsx station search and Leg 1 / Leg 2 train dropdowns to call
+     GET /api/stations and GET /api/corridors?from=&to= (instead of static-catalog-client.ts).
+     Backend forward intermediate-stop matching is already fixed and unit-tested.
+
+3. Consolidate Duplicate Trip Sync Call
+   - File: frontend/src/App.tsx
+   - What needs to change:
+     Remove the duplicate syncTripToBackend() call from api/client.ts so trip creation
+     goes solely through createServerTrip() (POST /api/trips) in api/server-client.ts.
+
+4. Auto-Restore Active Multi-Day Trip on Cold Reload
+   - File: frontend/src/App.tsx
+   - What needs to change:
+     On initial mount, if an active non-expired trip pack exists in local cache / server,
+     pre-populate Origin, Interchange, Destination, Travel date, Leg 1/Leg 2 train numbers,
+     and Leg 1/Leg 2 departure dates/times so reopening the app on Leg 2's day immediately
+     shows Leg 1 completed and Leg 2 tracking without re-entering the route.
+
+5. Optional Health Check Indicator
+   - File: frontend/src/App.tsx / frontend/src/api/server-client.ts
+   - What needs to change:
+     Optionally call GET /api/health to display backend server connectivity status in the topbar.
+
+6. Offline Queue & Saved Phone UX Polish
+   - File: frontend/src/App.tsx
+   - What needs to change:
+     Add clearer per-action status/conflict details for queued offline mutations
+     (sms_opt_in, sms_opt_out, complete_trip) and clearer confirmation messaging when
+     clicking "Forget saved number".
+
+7. End-to-End Browser Smoke Tests (Playwright)
+   - Files: new playwright.config.ts & tests/e2e/*.spec.ts (requires devDependencies install)
+   - What needs to change:
+     Add Playwright smoke tests covering station selection, multi-day Leg 2 date selection,
+     split Leg 1 / Leg 2 route gauge, SMS opt-in/out, and offline queue sync once the
+     frontend architecture is finalized.
+
+8. Note on Live API Config (.env)
+   - File: ~/Desktop/TransferIQ/backend-recover/backend-recover/.env
+   - Remember: backend-recover/backend-recover/frontend/vite.config.ts sets envDir: '..',
+     so live API keys must live in backend-recover/backend-recover/.env (not root .env).
+   - Server-side TTL caching (LIVE_FEED_CACHE_TTL_MS, default 60s) and in-flight
+     deduplication are now implemented in backend/server/live.ts.

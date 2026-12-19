@@ -1636,6 +1636,19 @@ label,
   gap: 2px;
 }
 
+.time-grid-hours {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: var(--space-2);
+}
+
+.time-grid-minutes {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+}
+
 .calendar-weekdays {
   margin-bottom: 4px;
   text-align: center;

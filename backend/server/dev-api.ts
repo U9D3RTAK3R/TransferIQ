@@ -2,7 +2,7 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { StaticCatalogLoader } from '../connection-engine/static-catalog-loader.ts';
-import { buildTripPack, completeTrip, createTrip, createTripFromSelection, getTrip, listCorridorTrains, listStations, recordObservation, removeSmsOptIn, updateTripPreferences, upsertSmsOptIn } from './service.ts';
+import { buildTripPack, completeTrip, createTrip, createTripFromSelection, getTrip, listCorridorTrains, listStations, recordObservation, removeSmsOptIn, startExpiryCleanupScheduler, updateTripPreferences, upsertSmsOptIn } from './service.ts';
 import { createStore } from './store.ts';
 import { MockSmsSender } from './notifier.ts';
 import { SnsSmsSender } from './sns-notifier.ts';
@@ -73,6 +73,10 @@ export function createApiServer(opts?: { store?: ReturnType<typeof createStore>;
           travelDate: body.travelDate,
           leg1TrainNumber: body.leg1TrainNumber,
           leg2TrainNumber: body.leg2TrainNumber,
+          leg1DepartureIso: body.leg1DepartureIso,
+          leg1ArrivalIso: body.leg1ArrivalIso,
+          leg2DepartureIso: body.leg2DepartureIso,
+          leg2ArrivalIso: body.leg2ArrivalIso,
           minTransferMinutes: body.minTransferMinutes,
           alertThresholdMinutes: body.alertThresholdMinutes,
         }, nowIso);
@@ -156,7 +160,12 @@ export function createApiServer(opts?: { store?: ReturnType<typeof createStore>;
 }
 
 export function startApiServer(port = Number(process.env.PORT ?? 8787)) {
-  const server = createApiServer();
+  const store = createStore();
+  const scheduler = startExpiryCleanupScheduler(store, {
+    onCleanup: (ids) => console.log(`[transferiq-api] cleaned up ${ids.length} expired trip(s)`),
+  });
+  const server = createApiServer({ store });
+  server.on('close', () => scheduler.stop());
   server.listen(port, () => {
     console.log(`[transferiq-api] listening on http://localhost:${port}`);
   });

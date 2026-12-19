@@ -53,19 +53,24 @@ export function listStations(catalog: StaticCatalogLoader) {
 }
 
 export function listCorridorTrains(catalog: StaticCatalogLoader, from: string, to: string) {
-  return catalog.getCorridorSchedules(from, to).map((t) => {
-    const fromIdx = t.stops.findIndex((s) => s.stationCode === from);
-    const toIdx = t.stops.findIndex((s) => s.stationCode === to);
-    const fromStop = fromIdx >= 0 ? t.stops[fromIdx] : undefined;
-    const toStop = toIdx >= 0 ? t.stops[toIdx] : undefined;
-    return {
+  const fromCode = from.trim().toUpperCase();
+  const toCode = to.trim().toUpperCase();
+  if (!fromCode || !toCode || fromCode === toCode) return [];
+
+  return catalog.getCorridorSchedules(fromCode, toCode).flatMap((t) => {
+    const fromIdx = t.stops.findIndex((s) => s.stationCode.toUpperCase() === fromCode);
+    const toIdx = t.stops.findIndex((s) => s.stationCode.toUpperCase() === toCode);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx >= toIdx) return [];
+    const fromStop = t.stops[fromIdx];
+    const toStop = t.stops[toIdx];
+    return [{
       trainNumber: t.trainNumber,
       trainName: t.trainName,
       departure: fromStop?.scheduledDeparture ?? fromStop?.scheduledArrival ?? null,
       arrival: toStop?.scheduledArrival ?? toStop?.scheduledDeparture ?? null,
       fromDayOffset: fromStop?.dayOffset ?? 0,
       toDayOffset: toStop?.dayOffset ?? 0,
-    };
+    }];
   }).sort((a,b)=> (a.departure ?? '99:99').localeCompare(b.departure ?? '99:99') || a.trainNumber.localeCompare(b.trainNumber));
 }
 
@@ -76,8 +81,23 @@ export interface CreateTripSelection {
   travelDate: string;
   leg1TrainNumber: string;
   leg2TrainNumber: string;
+  leg1DepartureIso?: string;
+  leg1ArrivalIso?: string;
+  leg2DepartureIso?: string;
+  leg2ArrivalIso?: string;
   minTransferMinutes?: number;
   alertThresholdMinutes?: number;
+}
+
+function istDateFromIso(iso: string | undefined, fallbackDate: string): string {
+  if (!iso) return fallbackDate;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return fallbackDate;
+  const ist = new Date(ms + 330 * 60_000);
+  const y = ist.getUTCFullYear();
+  const m = String(ist.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(ist.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 export function createTripFromSelection(store: AppStore, catalog: StaticCatalogLoader, input: CreateTripSelection, nowIso = new Date().toISOString()): { ok: true; trip: TripRecord } | { ok: false; error: string } {
@@ -118,8 +138,14 @@ export function createTripFromSelection(store: AppStore, catalog: StaticCatalogL
       trainName: leg1Schedule.trainName,
       boardingStation: origin,
       alightingStation: interchange,
-      scheduledDepartureIso: buildIstIsoTimestamp(travelDate, l1Dep, l1Board.dayOffset),
-      scheduledArrivalIso: buildIstIsoTimestamp(travelDate, l1Arr, l1Alight.dayOffset),
+      scheduledDepartureIso:
+        input.leg1DepartureIso && Number.isFinite(Date.parse(input.leg1DepartureIso))
+          ? input.leg1DepartureIso
+          : buildIstIsoTimestamp(travelDate, l1Dep, l1Board.dayOffset),
+      scheduledArrivalIso:
+        input.leg1ArrivalIso && Number.isFinite(Date.parse(input.leg1ArrivalIso))
+          ? input.leg1ArrivalIso
+          : buildIstIsoTimestamp(travelDate, l1Arr, l1Alight.dayOffset),
       platform: l1Alight.platform,
     },
     leg2: {
@@ -127,8 +153,14 @@ export function createTripFromSelection(store: AppStore, catalog: StaticCatalogL
       trainName: leg2Schedule.trainName,
       boardingStation: interchange,
       alightingStation: destination,
-      scheduledDepartureIso: buildIstIsoTimestamp(travelDate, l2Dep, l2Board.dayOffset),
-      scheduledArrivalIso: buildIstIsoTimestamp(travelDate, l2Arr, l2Alight.dayOffset),
+      scheduledDepartureIso:
+        input.leg2DepartureIso && Number.isFinite(Date.parse(input.leg2DepartureIso))
+          ? input.leg2DepartureIso
+          : buildIstIsoTimestamp(travelDate, l2Dep, l2Board.dayOffset),
+      scheduledArrivalIso:
+        input.leg2ArrivalIso && Number.isFinite(Date.parse(input.leg2ArrivalIso))
+          ? input.leg2ArrivalIso
+          : buildIstIsoTimestamp(travelDate, l2Arr, l2Alight.dayOffset),
       platform: l2Board.platform,
     },
     minTransferMinutes,
@@ -162,6 +194,23 @@ export function cleanupExpiredTrips(store: AppStore, nowIso = new Date().toISOSt
     }
   }
   return expired;
+}
+
+/**
+ * Starts a periodic background cleanup timer for expired trips and ephemeral SMS contacts.
+ * Uses `.unref()` so the timer does not prevent graceful process exit.
+ */
+export function startExpiryCleanupScheduler(
+  store: AppStore,
+  options?: { intervalMs?: number; nowIso?: () => string; onCleanup?: (expiredTripIds: string[]) => void }
+): { stop: () => void } {
+  const intervalMs = Math.max(10, options?.intervalMs ?? 15 * 60_000);
+  const timer = setInterval(() => {
+    const expired = cleanupExpiredTrips(store, options?.nowIso?.() ?? new Date().toISOString());
+    if (expired.length > 0) options?.onCleanup?.(expired);
+  }, intervalMs);
+  if (typeof timer.unref === 'function') timer.unref();
+  return { stop: () => clearInterval(timer) };
 }
 
 export function getTrip(store: AppStore, tripId: string, nowIso = new Date().toISOString()): TripRecord | null {
@@ -228,9 +277,11 @@ function schedulesForTrip(catalog: StaticCatalogLoader, trip: TripRecord): Train
 }
 
 export async function refreshTripLiveObservations(store: AppStore, trip: TripRecord): Promise<void> {
+  const leg1Date = istDateFromIso(trip.leg1.scheduledDepartureIso, trip.travelDate);
+  const leg2Date = istDateFromIso(trip.leg2.scheduledDepartureIso, trip.travelDate);
   const [leg1, leg2] = await Promise.all([
-    fetchLiveObservation(trip.leg1.trainNumber, trip.travelDate).catch(() => null),
-    fetchLiveObservation(trip.leg2.trainNumber, trip.travelDate).catch(() => null),
+    fetchLiveObservation(trip.leg1.trainNumber, leg1Date).catch(() => null),
+    fetchLiveObservation(trip.leg2.trainNumber, leg2Date).catch(() => null),
   ]);
   // Store only useful observations; absence is treated as unavailable/timetable-only.
   if (leg1 && leg1.provenance.dataState !== 'unavailable') putObservation(store, leg1);
@@ -252,8 +303,10 @@ export async function buildTripPack(
     await refreshTripLiveObservations(store, trip);
   }
 
-  const leg1Obs = getLatestObservation(store, trip.leg1.trainNumber, trip.travelDate);
-  const leg2Obs = getLatestObservation(store, trip.leg2.trainNumber, trip.travelDate);
+  const leg1Date = istDateFromIso(trip.leg1.scheduledDepartureIso, trip.travelDate);
+  const leg2Date = istDateFromIso(trip.leg2.scheduledDepartureIso, trip.travelDate);
+  const leg1Obs = getLatestObservation(store, trip.leg1.trainNumber, leg1Date);
+  const leg2Obs = getLatestObservation(store, trip.leg2.trainNumber, leg2Date);
   const evaluation = evaluateConnection(trip, leg1Obs, leg2Obs, { nowIso });
 
   const schedules = schedulesForTrip(catalog, trip);

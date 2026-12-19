@@ -273,12 +273,20 @@ export function buildGaugeViewModel(params: {
     isCurrentTrain: interCurrentTrain, isKeyStop: true, dotExtra: interExtra,
   }));
 
+  const leg2DepDateMs = toMs(trip.leg2.scheduledDepartureIso);
+  const leg2BaseDateStr = (() => {
+    if (leg2DepDateMs === null) return trip.travelDate;
+    const boardOffset = leg2Stops[0]?.dayOffset ?? 0;
+    const ist = new Date(leg2DepDateMs + 330 * 60_000 - boardOffset * 86_400_000);
+    return `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(2, '0')}-${String(ist.getUTCDate()).padStart(2, '0')}`;
+  })();
+
   for (let i = 1; i < leg2Stops.length; i += 1) {
     const stop = leg2Stops[i];
     const isDest = i === leg2Stops.length - 1;
     const stationName = stationNameByCode.get(stop.stationCode.toUpperCase()) ?? stop.stationCode;
-    const schedArrMs = isDest ? toMs(trip.leg2.scheduledArrivalIso) : stop.scheduledArrival ? toMs(buildIstIsoTimestamp(trip.travelDate, stop.scheduledArrival, stop.dayOffset)) : null;
-    const schedDepMs = isDest ? null : stop.scheduledDeparture ? toMs(buildIstIsoTimestamp(trip.travelDate, stop.scheduledDeparture, stop.dayOffset)) : null;
+    const schedArrMs = isDest ? toMs(trip.leg2.scheduledArrivalIso) : stop.scheduledArrival ? toMs(buildIstIsoTimestamp(leg2BaseDateStr, stop.scheduledArrival, stop.dayOffset)) : null;
+    const schedDepMs = isDest ? null : stop.scheduledDeparture ? toMs(buildIstIsoTimestamp(leg2BaseDateStr, stop.scheduledDeparture, stop.dayOffset)) : null;
     const haltMinutes = schedArrMs !== null && schedDepMs !== null && schedDepMs > schedArrMs ? Math.round((schedDepMs - schedArrMs) / 60_000) : null;
     const liveMatch = leg2LiveAvailable ? matchLiveStop(stop, stationName, leg2LiveStops) : undefined;
     const matchedCurrent = leg2LiveAvailable && (liveMatch?.status === 'current' || matchesLocation(stop, stationName, leg2ActiveLoc));
@@ -297,10 +305,7 @@ export function buildGaugeViewModel(params: {
   }
 
   const hasFetchedApiStops = leg1LiveAvailable || leg2LiveAvailable;
-  const endpointStops = points.length >= 2 ? [points[0], points[points.length - 1]] : points;
-  const keyStops = points.filter((p) => p.isKeyStop);
-  const hasKeyStopReduction = hasFetchedApiStops && points.length > keyStops.length && keyStops.length >= 2;
-  const visibleStops = !hasFetchedApiStops ? endpointStops : (hasKeyStopReduction ? keyStops : points);
+  const visibleStops = points;
 
   // live marker
   let matchedIndex = -1;

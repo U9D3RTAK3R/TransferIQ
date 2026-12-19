@@ -48,45 +48,61 @@ export interface TripRecord extends Trip {
   smsAlertsEnabled: boolean;
 }
 
-export interface ArrivalInterval { expectedIso: string; optimisticIso: string; pessimisticIso: string; }
+export interface ArrivalInterval {
+  earliestIso?: string;
+  expectedIso: string;
+  latestIso?: string;
+  optimisticIso?: string;
+  pessimisticIso?: string;
+  uncertaintyMarginMinutes?: number;
+}
 export interface ConnectionEvaluation {
   tripId: string;
-  evaluatedAtIso: string;
+  evaluatedAtIso?: string;
+  evaluatedAt?: string;
   riskLevel: RiskLevel;
-  confidence: Confidence;
-  reason: string;
+  confidence?: Confidence;
+  reason?: string;
   explanation: string;
   predictedLeg1Arrival: ArrivalInterval;
   leg2EffectiveDepartureIso: string;
   minimumTransferMinutes: number;
   boardingCutoffMinutes: number;
-  leg1DelayMinutes: number | null;
-  leg2DelayMinutes: number | null;
-  effectiveSlackMinutes: number | null;
+  leg1DelayMinutes?: number | null;
+  leg2DelayMinutes?: number | null;
+  effectiveSlackMinutes?: number | null;
+  optimisticSlackMinutes?: number | null;
   conservativeSlackMinutes: number | null;
-  tightButPossible: boolean;
-  missedConnectionLikely: boolean;
-  shouldNotify: boolean;
-  alertType: 'none' | 'connection_at_risk' | 'connection_missed_likely' | 'timetable_only_advisory';
-  recommendedAction: string;
-  alternatives: string[];
+  tightButPossible?: boolean;
+  missedConnectionLikely?: boolean;
+  shouldNotify?: boolean;
+  alertType?: 'none' | 'connection_at_risk' | 'connection_missed_likely' | 'timetable_only_advisory';
+  recommendedAction?: string;
+  alternatives?: string[];
   leg1Provenance: Provenance;
   leg2Provenance: Provenance;
   leg1ObservationState: DataState;
   leg2ObservationState: DataState;
-  staleData: boolean;
+  staleData?: boolean;
   timetableOnlyMode: boolean;
 }
 
 export interface FallbackOption {
   trainNumber: string;
   trainName: string;
-  departureIso: string;
-  arrivalIso: string;
+  departureStation?: string;
+  arrivalStation?: string;
+  scheduledDepartureIso?: string;
+  scheduledArrivalIso?: string;
+  departureIso?: string;
+  arrivalIso?: string;
   platform?: string;
+  liveStatusAvailable?: boolean;
   departureInMinutes?: number;
+  estimatedSlackMinutes?: number;
   dataState: DataState;
-  note: string;
+  provenanceNote?: string;
+  note?: string;
 }
 
 export type SegmentStatus = 'on_time' | 'little_late' | 'very_late' | 'no_data';
