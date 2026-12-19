@@ -16,7 +16,8 @@ export class MockSmsSender implements Notifier {
   async sendSms(message: Omit<SmsMessage, 'sentAtIso'>): Promise<SmsMessage> {
     const sent: SmsMessage = { ...message, sentAtIso: new Date().toISOString() };
     this.outbox.push(sent);
-    console.log(`[mock-sms] to=${sent.to} trip=${sent.tripId} :: ${sent.body}`);
+    const masked = sent.to.replace(/\d(?=\d{2}$)/g, '*');
+    console.log(`[mock-sms] to=${masked} trip=${sent.tripId} :: ${sent.body}`);
     return sent;
   }
   listOutbox(): SmsMessage[] {

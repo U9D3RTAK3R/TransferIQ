@@ -42,7 +42,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true, serverTimeIso: new Date().toISOString() });
-    if (method === 'GET' && url.pathname === '/api/debug/sms-outbox') return json(res, 200, { messages: notifier.listOutbox().map(m => ({ ...m, to: m.to ? m.to.slice(0,3) + '******' + m.to.slice(-2) : null })) });
+    if (method === 'GET' && url.pathname === '/api/debug/sms-outbox') return json(res, 200, { messages: notifier.listOutbox().map(m => ({ ...m, to: m.to ? m.to.replace(/\d(?=\d{2}$)/g, '*') : null })) });
     if (method === 'GET' && url.pathname === '/api/stations') return json(res, 200, { stations: listStations(catalog) });
     if (method === 'GET' && url.pathname === '/api/corridors') {
       const from = url.searchParams.get('from') ?? '';
@@ -103,6 +103,11 @@ const server = http.createServer(async (req, res) => {
     }
 
     const statusMatch = url.pathname === '/api/trains/status';
+    // Inbound SMS webhook placeholder (future). Keeps contract flexible; no inbound processing yet.
+    if (method === 'POST' && url.pathname === '/api/webhooks/sms/inbound') {
+      return json(res, 501, { error: 'Inbound SMS not implemented yet', note: 'Reserved for provider-authenticated webhook (STOP/STATUS/START). See docs/transferiq-roadmap.md P7.' });
+    }
+
     if (method === 'GET' && statusMatch) {
       // For local dev, report unavailable unless observation cached; frontend can still show schedule-only.
       const trainNumber = url.searchParams.get('trainNumber') ?? '';

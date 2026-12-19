@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { StaticCatalogLoader } from '../../backend/connection-engine/static-catalog-loader.ts';
-import { buildTripPack, completeTrip, createTrip, removeSmsOptIn, upsertSmsOptIn } from '../../backend/server/service.ts';
+import { buildTripPack, cleanupExpiredTrips, completeTrip, createTrip, removeSmsOptIn, upsertSmsOptIn } from '../../backend/server/service.ts';
 import { createStore } from '../../backend/server/store.ts';
 import { buildIstIsoTimestamp, type Trip } from '../../backend/domain/index.ts';
 import path from 'node:path';
@@ -91,4 +91,21 @@ test('complete trip deletes trip and contact records', async () => {
   assert.equal(store.trips.has(trip.tripId), false);
   assert.equal(store.contacts.has(trip.tripId), false);
   assert.equal(await buildTripPack(store, catalog, trip.tripId, '2026-12-18T14:01:00.000Z'), null);
+});
+
+test('expired trips are cleaned up with contact records (buffered expiry)', async () => {
+  const store = createStore();
+  const trip = makeTrip();
+  const record = createTrip(store, trip, '2026-12-18T05:00:00.000Z');
+  upsertSmsOptIn(store, trip.tripId, '+919876543210', true, '2026-12-18T05:10:00.000Z');
+
+  // expiresAt is journey end + buffer; before expiry it remains
+  const before = await buildTripPack(store, catalog, trip.tripId, '2026-12-18T09:00:00.000Z');
+  assert.ok(before);
+  assert.equal(store.contacts.has(trip.tripId), true);
+
+  const expiredIds = cleanupExpiredTrips(store, '2026-12-20T00:00:00.000Z');
+  assert.deepEqual(expiredIds, [record.tripId]);
+  assert.equal(store.trips.has(trip.tripId), false);
+  assert.equal(store.contacts.has(trip.tripId), false);
 });
