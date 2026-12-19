@@ -6,7 +6,7 @@
 
 ## Status snapshot
 - **Last updated:** 2026-12-19
-- **Current phase:** P0-P3/P5 MVP slice implemented locally (server-driven). P4/P6/P7 partial/pending.
+- **Current phase:** P0-P3/P5 local MVP working; P4 partially wired (mock SMS + policy + integration test). P6/P7 pending.
 - **Mode:** Local development first; AWS wiring after basic functionality is stable
 
 ## Confirmed decisions
@@ -84,7 +84,7 @@
   - [ ] Poll/refresh uses API.
   - Notes:
 
-- [~] **P2.3 Offline cache = last server snapshot only**
+- [x] **P2.3 Offline cache = last server snapshot only** (plus queued offline actions for SMS/end-trip)
   - [ ] Repurpose journey-pack-store for last server DTO cache + pending user actions queue.
   - [ ] Offline UI shows last server snapshot + stale/offline banner.
   - [ ] No client recompute when offline.
@@ -115,20 +115,20 @@
   - Notes:
 
 ## Phase 4 — Notification pipeline (outbound SMS, AWS-ready) (P1)
-- [~] **P4.1 Unify alert decision on server**
+- [x] **P4.1 Unify alert decision on server** (local server uses `backend/notifications/policy.ts`; AWS dispatcher still separate path)
   - [ ] Make `backend/notifications/policy.ts` the single server-side outbound alert decision source.
   - [ ] Fold/translate frontend dynamic-alert heuristics into server policy explicitly (or document drops).
   - [ ] Tests: threshold, escalation, dedup, quiet hours, timetable-only.
   - Notes:
 
-- [~] **P4.2 Outbound SMS dispatcher (adapter-based)**
+- [~] **P4.2 Outbound SMS dispatcher (adapter-based)** (Mock + SNS adapter classes exist; SNS path not fully wired/infra-tested)
   - [ ] `Notifier` interface: `sendSms({to, body, tripId, idempotencyKey})`.
   - [ ] Local `MockSmsSender` (console + in-memory outbox).
   - [ ] AWS `SnsSmsSender` (SNS Publish to PhoneNumber, transient).
   - [ ] Trigger only when `smsAlertsEnabled == true` and policy says notify.
   - Notes:
 
-- [ ] **P4.3 Wire evaluation -> notification (local + AWS path)**
+- [~] **P4.3 Wire evaluation -> notification (local + AWS path)** (local pack refresh triggers SMS on opt-in+policy; AWS evaluator/SFN path still needs contacts/phone delivery path)
   - [ ] Local: in-process event after evaluation.
   - [ ] AWS: EventBridge/SQS -> evaluator -> Step Functions/dispatcher path.
   - [ ] Evaluator handles leg 2 updates (GSI/dual lookup/contract fix).
@@ -144,20 +144,20 @@
   - [ ] Show consent/cost/advisory text.
   - Notes:
 
-- [~] **P5.2 Trip lifecycle UI**
+- [x] **P5.2 Trip lifecycle UI** (end trip, local completed copy, expiry shown)
   - [ ] "End trip" calls API complete; server deletes records.
   - [ ] UI keeps local read-only completed-trip copy.
   - [ ] Show SMS status (enabled/masked/disabled), expiry info, disclaimer.
   - Notes:
 
-- [~] **P5.3 Offline behavior**
+- [x] **P5.3 Offline behavior** (cached snapshot + queued SMS/end-trip sync)
   - [ ] Offline shows cached server pack + stale/offline banner.
   - [ ] Disable/queue server-required actions as appropriate.
   - [ ] Local-only settings remain available.
   - Notes:
 
 ## Phase 6 — AWS hardening (when local is stable) (P2)
-- [ ] **P6.1 CDK resources/IAM**
+- [~] **P6.1 CDK resources/IAM** (added Leg2 GSI for evaluator; contacts table/SMS IAM/routes still pending)
   - [ ] Add Contacts table (TTL) + any SMS state storage needed.
   - [ ] Add API routes for sms opt-in/out/complete.
   - [ ] Lambda IAM for SNS Publish SMS + DynamoDB contact table.
@@ -176,7 +176,7 @@
   - Notes:
 
 ## Phase 7 — Inbound SMS flexibility (planned, not built now) (P3)
-- [ ] **P7.1 Design only (now)**
+- [~] **P7.1 Design only (now)** (inbound webhook placeholder endpoint + contract note added; full design pending)
   - [ ] Define inbound command grammar (`STATUS <tripCode>`, `STOP <tripCode>`, optional `START ...`).
   - [ ] Define idempotency, auth/anti-spoofing (signed trip code/one-time token), webhook adapter interface.
   - [ ] Data model note: add `tripCode`/channel metadata (no phone in URL).
@@ -244,4 +244,4 @@
   - Added local server-driven API (`backend/server/dev-api.ts`) with in-memory store, mock SMS notifier, trip create/pack/sms opt-in/complete endpoints.
   - Refactored frontend to render-only server pack (`frontend/src/App.tsx`, `frontend/src/api/server-client.ts`, `frontend/src/contracts.ts`); removed old frontend business-logic modules.
   - Verified: `npm test` (24 pass), `npm run typecheck` pass, local API smoke (`POST /api/trips` returned server-computed pack).
-  - Remaining: real live-feed refresh policy, full policy alignment, AWS SNS/Dynamo/CDK, expiry scheduler, Playwright e2e, inbound SMS webhook design/build.
+  - Remaining: real live-feed provider config/end-to-end verify, AWS contacts table + per-user SMS delivery path, expiry scheduler/background cleanup, Playwright e2e (when stable), full inbound SMS design/build.
