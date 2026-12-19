@@ -14,7 +14,7 @@ class CellLocatorWebModule extends NativeModule<Record<string, never>> {
   }
 
   async getCellSnapshotAsync(): Promise<CellSnapshot> {
-    throw new Error('TelephonyManager cell scanning is only available on Android dev builds.');
+    throw new Error('Cell scanning needs an Android development build (unavailable in Expo Go or on web).');
   }
 }
 

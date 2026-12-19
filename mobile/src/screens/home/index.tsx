@@ -9,7 +9,6 @@ import {
   Text,
   View,
 } from 'react-native';
-import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import * as Haptics from 'expo-haptics';
 import NetInfo from '@react-native-community/netinfo';
 import { StatusBar } from 'expo-status-bar';
@@ -24,7 +23,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Line, Path, Polyline, Rect } from 'react-native-svg';
-import { AlertPolicyModal } from '@/components/AlertPolicyModal';
+import { AlertHistoryModal } from '@/components/AlertHistoryModal';
 import {
   BrutalBadge,
   BrutalButton,
@@ -33,14 +32,18 @@ import {
   type BadgeTone,
 } from '@/components/BrutalPrimitives';
 import { CelebrationBurst, type CelebrationBurstHandle } from '@/components/CelebrationBurst';
-import { CellLocatorDevPanel } from '@/components/CellLocatorDevPanel';
+import { CellLocatorModal } from '@/components/CellLocatorModal';
+import { ConnectionAlertsModal } from '@/components/ConnectionAlertsModal';
 import { ConnectionToastStack, type ToastItem } from '@/components/ConnectionToastStack';
+import { DateTimePickerModal } from '@/components/DateTimePickerModal';
+import { HomeMenuDrawer } from '@/components/HomeMenuDrawer';
 import { StationPickerModal, type PickerOption } from '@/components/StationPickerModal';
 import { UnifiedRouteGauge } from '@/components/UnifiedRouteGauge';
 import {
   fetchCorridorSchedules,
   fetchScheduleShard,
   loadDataMeetCatalog,
+  setBackendCatalogAvailability,
   type StaticCatalogSummary,
 } from '@/data/static-catalog-client';
 import {
@@ -49,6 +52,7 @@ import {
   deriveDynamicPolicy,
   evaluateDynamicAlert,
   type AlertHistoryEntry,
+  type DynamicAlertEvaluation,
   type TripAlertState,
 } from '@/domain/dynamic-alert-engine';
 import { evaluateConnection } from '@/domain/evaluator';
@@ -69,9 +73,7 @@ import {
   formatDurationMinutes,
   formatIstTime,
   formatLastConnectedLabel,
-  formatYyyyMmDdLocal,
   getTodayIstDateString,
-  parseYyyyMmDd,
 } from '@/domain/time';
 import {
   checkInternetConnectivity,
@@ -79,7 +81,6 @@ import {
   fetchLiveTrainObservation,
   getLiveFeedConfig,
   hasLiveFeedSource,
-  isRemoteApiConfigured,
   LiveFeedUnavailableError,
   loadAlertHistory,
   loadCachedLiveObservations,
@@ -93,8 +94,34 @@ import {
   saveLastConnectedAt,
   savePersistedTheme,
   saveTripAlertState,
-  syncTripToBackend,
 } from '@/services/live-api-client';
+import {
+  loadJourneyPackOffline,
+  saveJourneyPackOffline,
+  type OfflineJourneyPack,
+} from '@/services/journey-pack-store';
+import {
+  clearAction,
+  enqueueAction,
+  loadPendingActions,
+  savePendingActions,
+  type PendingAction,
+} from '@/services/offline-queue';
+import {
+  checkServerHealth,
+  clearLastTripPack,
+  completeTrip as completeServerTrip,
+  createTrip as createServerTrip,
+  getRememberedPhone,
+  getTripPack as getServerTripPack,
+  loadLastTripPack,
+  optInSms,
+  optOutSms,
+  saveLastTripPack,
+  setRememberedPhone,
+  updateTripPreferences,
+  type TripPackViewModel,
+} from '@/services/server-client';
 import { loadDevModeEnabled, saveDevModeEnabled } from '@/services/stationLocator';
 import {
   borderWidths,
@@ -245,19 +272,6 @@ function riskToTone(level: RiskLevel): BadgeTone {
   return 'info';
 }
 
-function parseHhMmToDate(hhmm: string): Date {
-  const d = new Date();
-  const match = hhmm.match(/^([01]\d|2[0-3]):([0-5]\d)$/);
-  if (match) {
-    d.setHours(Number(match[1]), Number(match[2]), 0, 0);
-  }
-  return d;
-}
-
-function formatTimeHhMm(date: Date): string {
-  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-}
-
 function PickerField({
   label,
   valueText,
@@ -356,9 +370,24 @@ export function HomeScreen() {
   const [liveRefreshTick, setLiveRefreshTick] = useState(0);
 
   const [alertHistory, setAlertHistory] = useState<AlertHistoryEntry[]>([]);
-  const [isAlertPolicyOpen, setIsAlertPolicyOpen] = useState(false);
+  const [alertStatusMessage, setAlertStatusMessage] = useState<string | null>(null);
   const [devModeEnabled, setDevModeEnabled] = useState(false);
   const [showDataDetails, setShowDataDetails] = useState(false);
+  const [menuVisible, setMenuVisible] = useState(false);
+  const [activeTopbarPanel, setActiveTopbarPanel] = useState<
+    'alerts' | 'history' | 'cell' | null
+  >(null);
+
+  // Server-driven trip pack, SMS alerts, and offline mutation queue
+  const [serverPack, setServerPack] = useState<TripPackViewModel | null>(null);
+  const [serverHealthy, setServerHealthy] = useState<boolean | null>(null);
+  const [smsEnabled, setSmsEnabled] = useState(false);
+  const [phone, setPhone] = useState('');
+  const [rememberPhone, setRememberPhone] = useState(false);
+  const [smsBusy, setSmsBusy] = useState(false);
+  const [smsMessage, setSmsMessage] = useState<string | null>(null);
+  const [pendingActions, setPendingActions] = useState<PendingAction[]>([]);
+  const [cachedPack, setCachedPack] = useState<OfflineJourneyPack | null>(null);
 
   const [fullCatalog, setFullCatalog] = useState<StaticCatalogSummary | null>(null);
   const [staticLeg1Schedule, setStaticLeg1Schedule] = useState<TrainSchedule | null>(null);
@@ -376,6 +405,9 @@ export function HomeScreen() {
   const lastIncorrectOrderKeyRef = useRef('');
   const hasMountedTripBuilderRef = useRef(false);
   const dynamicAlertStateRef = useRef<TripAlertState | null>(null);
+  const lastAutoAlertSignalRef = useRef('');
+  const lastAutoSuppressedLogRef = useRef('');
+  const serverSyncKeyRef = useRef('');
 
   const [topbarHeight, setTopbarHeight] = useState(110);
 
@@ -414,6 +446,64 @@ export function HomeScreen() {
       setAlertHistory(savedAlerts);
       setDevModeEnabled(savedDevMode);
     });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Hydrate server settings, remembered phone, queued actions and active server pack
+  useEffect(() => {
+    let active = true;
+    void Promise.all([loadPendingActions(), getRememberedPhone()]).then(
+      ([savedActions, savedPhone]) => {
+        if (!active) return;
+        setPendingActions(savedActions);
+        setPhone(savedPhone);
+        setRememberPhone(Boolean(savedPhone));
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Check backend /api/health and auto-restore active non-expired trip on cold reload
+  useEffect(() => {
+    let active = true;
+    void checkServerHealth().then((res) => {
+      if (!active) return;
+      const ok = Boolean(res.ok);
+      setServerHealthy(ok);
+      setBackendCatalogAvailability(ok);
+    });
+
+    void loadLastTripPack().then((saved) => {
+      if (!active || !saved) return;
+      if (
+        saved.trip?.status !== 'ACTIVE' ||
+        !Number.isFinite(Date.parse(saved.trip.expiresAtIso)) ||
+        Date.parse(saved.trip.expiresAtIso) <= Date.now()
+      ) {
+        return;
+      }
+      setServerPack(saved);
+      setSmsEnabled(Boolean(saved.notificationState?.enabled));
+      setOrigin((prev) => prev || saved.trip.origin);
+      setInterchange((prev) => prev || saved.trip.interchange);
+      setDestination((prev) => prev || saved.trip.destination);
+      setTravelDate(saved.trip.travelDate);
+      setLeg1TrainNo((prev) => prev || saved.trip.leg1.trainNumber);
+      setLeg2TrainNo((prev) => prev || saved.trip.leg2.trainNumber);
+      const l1Ist = new Date(Date.parse(saved.trip.leg1.scheduledDepartureIso) + 330 * 60_000);
+      const l2Ist = new Date(Date.parse(saved.trip.leg2.scheduledDepartureIso) + 330 * 60_000);
+      setLeg1DepartureTime(
+        `${String(l1Ist.getUTCHours()).padStart(2, '0')}:${String(l1Ist.getUTCMinutes()).padStart(2, '0')}`
+      );
+      setLeg2DepartureTime(
+        `${String(l2Ist.getUTCHours()).padStart(2, '0')}:${String(l2Ist.getUTCMinutes()).padStart(2, '0')}`
+      );
+    });
+
     return () => {
       active = false;
     };
@@ -915,13 +1005,7 @@ export function HomeScreen() {
     }
 
     if (!hasLiveFeedSource(liveConfig)) {
-      console.error('[TransferIQ Live API] No EXPO_PUBLIC_API_BASE_URL or EXPO_PUBLIC_LIVE_TRAIN_API_URL configured.');
-      void checkInternetConnectivity().then((online) => {
-        setIsNetworkOffline(!online);
-        setConnectionLost(true);
-        setDismissedConnectionToast(false);
-        if (!online) setDismissedOfflineToast(false);
-      });
+      setIsFetchingLive(false);
       return;
     }
 
@@ -995,7 +1079,9 @@ export function HomeScreen() {
             hadConnectionError = true;
           }
           if (err instanceof RateLimitError) hitRateLimit = true;
-          console.error('[TransferIQ Live API] Leg 1 fetch error:', err);
+          if (!(err instanceof LiveFeedUnavailableError)) {
+            console.error('[TransferIQ Live API] Leg 1 fetch error:', err);
+          }
         }
 
         if (cancelled) return;
@@ -1019,7 +1105,9 @@ export function HomeScreen() {
               hadConnectionError = true;
             }
             if (err instanceof RateLimitError) hitRateLimit = true;
-            console.error('[TransferIQ Live API] Leg 2 fetch error:', err);
+            if (!(err instanceof LiveFeedUnavailableError)) {
+              console.error('[TransferIQ Live API] Leg 2 fetch error:', err);
+            }
           }
         }
 
@@ -1077,12 +1165,6 @@ export function HomeScreen() {
     liveRefreshTick,
   ]);
 
-  // Sync trip to AWS backend when configured
-  useEffect(() => {
-    if (!trip || isLeg1AfterLeg2 || isNetworkOffline || !isRemoteApiConfigured()) return;
-    void syncTripToBackend(trip);
-  }, [isNetworkOffline, isLeg1AfterLeg2, trip]);
-
   const liveLeg1Observation = areAllTrainIdentitiesReady
     ? (liveObservationsByKey[`${leg1TrainNo}#${travelDate}`] ?? null)
     : null;
@@ -1120,6 +1202,15 @@ export function HomeScreen() {
     });
   }, [trip, evaluation, isLeg1AfterLeg2, staticFallbackSchedules, liveObservationsForFallbacks]);
 
+  const offlinePackForTrip =
+    isNetworkOffline && cachedPack && trip && cachedPack.trip.tripId === trip.tripId
+      ? cachedPack
+      : null;
+  const baseEvaluation = offlinePackForTrip ? offlinePackForTrip.latestEvaluation : evaluation;
+  const baseFallbackOptions = offlinePackForTrip
+    ? offlinePackForTrip.fallbackOptions
+    : fallbackOptions;
+
   const liveLeg1Snapshot =
     trip && areAllTrainIdentitiesReady
       ? (liveSnapshotsByKey[`${trip.leg1.trainNumber}#${trip.travelDate}`] ?? null)
@@ -1132,66 +1223,67 @@ export function HomeScreen() {
   const hasLiveForTrip = Boolean(
     areAllTrainIdentitiesReady &&
       trip &&
-      evaluation &&
-      (evaluation.leg1ObservationState !== 'unavailable' ||
-        evaluation.leg2ObservationState !== 'unavailable')
+      baseEvaluation &&
+      (baseEvaluation.leg1ObservationState !== 'unavailable' ||
+        baseEvaluation.leg2ObservationState !== 'unavailable' ||
+        offlinePackForTrip !== null)
   );
 
   const leg1ObservedDelay =
-    trip && evaluation && evaluation.leg1ObservationState !== 'unavailable'
-      ? diffMinutes(evaluation.predictedLeg1Arrival.expectedIso, trip.leg1.scheduledArrivalIso)
+    trip && baseEvaluation && baseEvaluation.leg1ObservationState !== 'unavailable'
+      ? diffMinutes(baseEvaluation.predictedLeg1Arrival.expectedIso, trip.leg1.scheduledArrivalIso)
       : null;
   const leg2ObservedDelay =
-    trip && evaluation && evaluation.leg2ObservationState === 'live/verified'
-      ? diffMinutes(evaluation.leg2EffectiveDepartureIso, trip.leg2.scheduledDepartureIso)
+    trip && baseEvaluation && baseEvaluation.leg2ObservationState === 'live/verified'
+      ? diffMinutes(baseEvaluation.leg2EffectiveDepartureIso, trip.leg2.scheduledDepartureIso)
       : null;
 
   // Yellow uncertainty state: "Train may be late by a little time"
   const isSlightlyUncertain = useMemo(() => {
-    if (!trip || !evaluation || !hasLiveForTrip) return false;
-    if (evaluation.riskLevel === 'MISSED_LIKELY') return false;
+    if (!trip || !baseEvaluation || !hasLiveForTrip) return false;
+    if (baseEvaluation.riskLevel === 'MISSED_LIKELY') return false;
 
     const hasMixedSlackWindow =
-      evaluation.optimisticSlackMinutes > trip.alertThresholdMinutes &&
-      evaluation.conservativeSlackMinutes <= trip.alertThresholdMinutes;
+      baseEvaluation.optimisticSlackMinutes > trip.alertThresholdMinutes &&
+      baseEvaluation.conservativeSlackMinutes <= trip.alertThresholdMinutes;
     const hasUncertainObservation =
-      evaluation.leg1ObservationState === 'delayed/stale' ||
-      evaluation.leg1ObservationState === 'predicted' ||
-      evaluation.leg1Provenance.confidenceScore < 0.75;
+      baseEvaluation.leg1ObservationState === 'delayed/stale' ||
+      baseEvaluation.leg1ObservationState === 'predicted' ||
+      baseEvaluation.leg1Provenance.confidenceScore < 0.75;
     const hasMinorReportedDelay =
       leg1ObservedDelay !== null && leg1ObservedDelay > 0 && leg1ObservedDelay <= 15;
 
     return (
-      evaluation.riskLevel === 'AT_RISK' ||
+      baseEvaluation.riskLevel === 'AT_RISK' ||
       hasMixedSlackWindow ||
       hasUncertainObservation ||
       hasMinorReportedDelay
     );
-  }, [trip, evaluation, hasLiveForTrip, leg1ObservedDelay]);
+  }, [trip, baseEvaluation, hasLiveForTrip, leg1ObservedDelay]);
 
   const dynamicPolicy = useMemo(() => {
-    if (!trip || !evaluation || isLeg1AfterLeg2) return null;
+    if (!trip || !baseEvaluation || isLeg1AfterLeg2) return null;
     return deriveDynamicPolicy({
       trip,
-      evaluation,
+      evaluation: baseEvaluation,
       station: interchangeMeta,
       leg1Observation: liveLeg1Observation,
       leg2Observation: liveLeg2Observation,
       leg1Snapshot: liveLeg1Snapshot,
       leg2Snapshot: liveLeg2Snapshot,
-      fallbackOptions,
+      fallbackOptions: baseFallbackOptions,
       nowIso,
     });
   }, [
     trip,
-    evaluation,
+    baseEvaluation,
     isLeg1AfterLeg2,
     interchangeMeta,
     liveLeg1Observation,
     liveLeg2Observation,
     liveLeg1Snapshot,
     liveLeg2Snapshot,
-    fallbackOptions,
+    baseFallbackOptions,
     nowIso,
   ]);
 
@@ -1204,10 +1296,16 @@ export function HomeScreen() {
     };
   }, [trip, dynamicPolicy]);
 
-  const activeEval = useMemo(() => {
+  const computedActiveEval = useMemo(() => {
     if (!effectiveTrip || isLeg1AfterLeg2) return null;
     return evaluateConnection(effectiveTrip, liveLeg1Observation, liveLeg2Observation, { nowIso });
   }, [effectiveTrip, isLeg1AfterLeg2, liveLeg1Observation, liveLeg2Observation, nowIso]);
+
+  const activeEval = offlinePackForTrip ? offlinePackForTrip.latestEvaluation : computedActiveEval;
+  const activeFallbacks = offlinePackForTrip
+    ? offlinePackForTrip.fallbackOptions
+    : fallbackOptions;
+  const activeTrip = offlinePackForTrip ? offlinePackForTrip.trip : (effectiveTrip ?? trip);
 
   const verdictTone: 'safe' | 'warn' | 'danger' | 'info' = useMemo(() => {
     if (isLeg1AfterLeg2) return 'danger';
@@ -1379,6 +1477,401 @@ export function HomeScreen() {
       });
       setDismissedInAppAlertId(null);
     }
+  };
+
+  const deliverDynamicAlert = (
+    result: DynamicAlertEvaluation,
+    source: 'auto' | 'manual'
+  ) => {
+    if (!trip || !activeEval || !dynamicPolicy) return;
+    const copy = buildConnectionAlertCopy({
+      trip: activeTrip ?? trip,
+      evaluation: activeEval,
+      policy: dynamicPolicy,
+      alertType: result.alertType,
+      triggerReason: result.triggerReason,
+      nextFallback: activeFallbacks[0] ?? null,
+      leg1DelayMinutes: leg1ObservedDelay,
+    });
+    const entryId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    appendAlertHistory({
+      id: entryId,
+      timestampIso: nowIso,
+      tripId: trip.tripId,
+      shouldNotify: true,
+      alertType: result.alertType,
+      riskLevel: result.status,
+      body: copy.body,
+      triggerReason: result.triggerReason,
+      source,
+      channelLabel: 'Mobile app',
+      thresholdMinutes: dynamicPolicy.thresholdMinutes,
+      transferMinutes: dynamicPolicy.transferMinutes,
+    });
+    const tone: 'danger' | 'warn' =
+      result.status === 'MISSED_LIKELY' || activeEval.conservativeSlackMinutes < 0
+        ? 'danger'
+        : 'warn';
+    setActiveInAppAlert({ id: entryId, tone, message: copy.toastMessage });
+    setDismissedInAppAlertId(null);
+    setAlertStatusMessage('Alert shown in the app.');
+    void Haptics.notificationAsync(
+      tone === 'danger'
+        ? Haptics.NotificationFeedbackType.Error
+        : Haptics.NotificationFeedbackType.Warning
+    ).catch(() => undefined);
+  };
+
+  const autoAlertSignal = useMemo(() => {
+    if (
+      !trip ||
+      !activeEval ||
+      !dynamicPolicy ||
+      !hasLiveForTrip ||
+      isLeg1AfterLeg2 ||
+      isNetworkOffline
+    ) {
+      return '';
+    }
+    return [
+      tripAlertKey,
+      activeEval.riskLevel,
+      activeEval.conservativeSlackMinutes,
+      activeEval.leg1ObservationState,
+      activeEval.leg2ObservationState,
+      liveLeg1Observation?.provenance.observationTime ?? '',
+      liveLeg2Observation?.provenance.observationTime ?? '',
+      dynamicPolicy.transferMinutes,
+      dynamicPolicy.thresholdMinutes,
+      lastConnectedAt ?? '',
+      activeFallbacks[0]?.trainNumber ?? '',
+      activeFallbacks[0]?.scheduledDepartureIso ?? '',
+    ].join('#');
+  }, [
+    trip,
+    activeEval,
+    dynamicPolicy,
+    hasLiveForTrip,
+    isLeg1AfterLeg2,
+    isNetworkOffline,
+    tripAlertKey,
+    liveLeg1Observation,
+    liveLeg2Observation,
+    lastConnectedAt,
+    activeFallbacks,
+  ]);
+
+  useEffect(() => {
+    if (
+      !autoAlertSignal ||
+      !trip ||
+      !activeEval ||
+      !dynamicPolicy ||
+      !hasLiveForTrip ||
+      isLeg1AfterLeg2 ||
+      isNetworkOffline
+    ) {
+      return;
+    }
+    if (autoAlertSignal === lastAutoAlertSignalRef.current) return;
+    lastAutoAlertSignalRef.current = autoAlertSignal;
+
+    const result = evaluateDynamicAlert({
+      trip: activeTrip ?? trip,
+      evaluation: activeEval,
+      policy: dynamicPolicy,
+      fallbackOptions: activeFallbacks,
+      state: dynamicAlertStateRef.current,
+      nowIso,
+    });
+    dynamicAlertStateRef.current = result.nextState;
+    if (tripAlertKey) void saveTripAlertState(tripAlertKey, result.nextState);
+
+    if (result.shouldNotify) {
+      lastAutoSuppressedLogRef.current = '';
+      deliverDynamicAlert(result, 'auto');
+      return;
+    }
+
+    if (
+      result.status === 'AT_RISK' ||
+      result.status === 'MISSED_LIKELY' ||
+      result.status === 'TIMETABLE_ONLY'
+    ) {
+      let suppressionKey = '';
+      if (result.nextState.pendingStatus === result.status && result.nextState.pendingCount === 1) {
+        suppressionKey = `pending-${result.status}-${result.suppressedReason ?? ''}`;
+      } else if (result.suppressedReason?.startsWith('Duplicate alert suppressed')) {
+        suppressionKey = `cooldown-${result.nextState.lastNotifiedAtIso ?? ''}-${result.status}`;
+      } else if (!result.inActiveWindow) {
+        suppressionKey = `window-${result.status}-${result.suppressedReason ?? ''}`;
+      }
+
+      if (suppressionKey && suppressionKey !== lastAutoSuppressedLogRef.current) {
+        lastAutoSuppressedLogRef.current = suppressionKey;
+        const copy = buildConnectionAlertCopy({
+          trip: activeTrip ?? trip,
+          evaluation: activeEval,
+          policy: dynamicPolicy,
+          alertType: result.alertType,
+          triggerReason: result.triggerReason,
+          nextFallback: activeFallbacks[0] ?? null,
+          leg1DelayMinutes: leg1ObservedDelay,
+        });
+        appendAlertHistory({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          timestampIso: nowIso,
+          tripId: trip.tripId,
+          shouldNotify: false,
+          alertType: result.alertType,
+          riskLevel: result.status,
+          body: copy.body,
+          triggerReason: result.triggerReason,
+          suppressedReason: result.suppressedReason,
+          source: 'auto',
+          channelLabel: 'Mobile app',
+          thresholdMinutes: dynamicPolicy.thresholdMinutes,
+          transferMinutes: dynamicPolicy.transferMinutes,
+        });
+      }
+    }
+  }, [
+    autoAlertSignal,
+    nowIso,
+    trip,
+    activeTrip,
+    activeEval,
+    dynamicPolicy,
+    activeFallbacks,
+    hasLiveForTrip,
+    isLeg1AfterLeg2,
+    isNetworkOffline,
+    tripAlertKey,
+    leg1ObservedDelay,
+  ]);
+
+  // Re-check server health when connectivity returns
+  useEffect(() => {
+    if (isNetworkOffline) return;
+    let active = true;
+    void checkServerHealth().then((res) => {
+      if (!active) return;
+      const ok = Boolean(res.ok);
+      setServerHealthy(ok);
+      setBackendCatalogAvailability(ok);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isNetworkOffline]);
+
+  // Create or refresh the server trip pack whenever a valid trip is ready
+  useEffect(() => {
+    if (!trip || isLeg1AfterLeg2 || isNetworkOffline || serverHealthy !== true) return;
+    const syncKey = `${trip.tripId}#${trip.minTransferMinutes}#${trip.alertThresholdMinutes}#${trip.leg1.trainNumber}#${trip.leg2.trainNumber}#${trip.travelDate}`;
+    if (serverSyncKeyRef.current === syncKey) return;
+    serverSyncKeyRef.current = syncKey;
+
+    let active = true;
+    void createServerTrip({
+      origin: trip.origin,
+      interchange: trip.interchange,
+      destination: trip.destination,
+      travelDate: trip.travelDate,
+      leg1TrainNumber: trip.leg1.trainNumber,
+      leg2TrainNumber: trip.leg2.trainNumber,
+      leg1DepartureIso: trip.leg1.scheduledDepartureIso,
+      leg1ArrivalIso: trip.leg1.scheduledArrivalIso,
+      leg2DepartureIso: trip.leg2.scheduledDepartureIso,
+      leg2ArrivalIso: trip.leg2.scheduledArrivalIso,
+      minTransferMinutes: trip.minTransferMinutes,
+      alertThresholdMinutes: trip.alertThresholdMinutes,
+    })
+      .then(async (res) => {
+        if (!active || !res?.pack) return;
+        setServerPack(res.pack);
+        setServerHealthy(true);
+        setSmsEnabled(Boolean(res.pack.notificationState?.enabled));
+        await saveLastTripPack(res.pack);
+      })
+      .catch(() => {
+        if (active) {
+          serverSyncKeyRef.current = '';
+          setServerHealthy(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [trip, isLeg1AfterLeg2, isNetworkOffline, serverHealthy]);
+
+  // Persist the current evaluation as an offline journey pack
+  useEffect(() => {
+    if (!trip || !evaluation || !interchangeMeta) return;
+    void saveJourneyPackOffline({
+      packVersion: 'mobile-offline-v1',
+      generatedAtIso: nowIso,
+      trip,
+      interchangeStation: interchangeMeta,
+      latestEvaluation: evaluation,
+      fallbackOptions,
+      timetableVersion: 'datameet-bundled',
+    }).then(() => {
+      void loadJourneyPackOffline(trip.tripId).then((saved) => {
+        if (saved) setCachedPack(saved);
+      });
+    });
+  }, [trip, evaluation, interchangeMeta, fallbackOptions, nowIso]);
+
+  const flushPendingActions = async () => {
+    const actions = await loadPendingActions();
+    if (actions.length === 0) return;
+    let remaining = actions;
+    for (const action of actions) {
+      try {
+        if (action.type === 'sms_opt_in') {
+          await optInSms(action.tripId, action.phoneE164);
+        } else if (action.type === 'sms_opt_out') {
+          await optOutSms(action.tripId);
+        } else if (action.type === 'complete_trip') {
+          await completeServerTrip(action.tripId);
+        }
+        remaining = await clearAction(action);
+      } catch {
+        // Keep the action queued for a later retry
+      }
+    }
+    setPendingActions(remaining);
+  };
+
+  useEffect(() => {
+    if (serverHealthy !== true || isNetworkOffline) return;
+    void flushPendingActions();
+  }, [serverHealthy, isNetworkOffline]);
+
+  const handleSaveSms = async () => {
+    if (!serverPack?.trip?.tripId) {
+      setSmsMessage('Start a trip first so the server can send SMS alerts.');
+      return;
+    }
+    const trimmed = phone.trim();
+    if (!/^\+[1-9]\d{7,14}$/.test(trimmed)) {
+      setSmsMessage('Enter a valid E.164 number, e.g. +919876543210.');
+      return;
+    }
+    setSmsBusy(true);
+    setSmsMessage(null);
+    if (rememberPhone) await setRememberedPhone(trimmed);
+    else await setRememberedPhone('');
+    if (isNetworkOffline) {
+      const next = await enqueueAction({
+        type: 'sms_opt_in',
+        tripId: serverPack.trip.tripId,
+        phoneE164: trimmed,
+      });
+      setPendingActions(next);
+      setSmsBusy(false);
+      setSmsMessage('Offline. SMS opt-in queued and will sync when back online.');
+      return;
+    }
+    try {
+      const res = await optInSms(serverPack.trip.tripId, trimmed);
+      setSmsEnabled(true);
+      if (res.pack) {
+        setServerPack(res.pack);
+        await saveLastTripPack(res.pack);
+      }
+      setSmsMessage('Server SMS alerts enabled for this trip.');
+    } catch {
+      const next = await enqueueAction({
+        type: 'sms_opt_in',
+        tripId: serverPack.trip.tripId,
+        phoneE164: trimmed,
+      });
+      setPendingActions(next);
+      setSmsMessage('Server unreachable. SMS opt-in queued and will sync when back online.');
+    } finally {
+      setSmsBusy(false);
+    }
+  };
+
+  const handleToggleSms = async (nextEnabled: boolean) => {
+    if (!serverPack?.trip?.tripId) return;
+    setSmsEnabled(nextEnabled);
+    if (nextEnabled) {
+      if (!phone.trim()) {
+        setSmsMessage('Add your mobile number and save to receive server SMS alerts.');
+      }
+      return;
+    }
+    if (isNetworkOffline) {
+      const next = await enqueueAction({ type: 'sms_opt_out', tripId: serverPack.trip.tripId });
+      setPendingActions(next);
+      setSmsMessage('Offline: SMS opt-out queued and will sync when online.');
+      return;
+    }
+    setSmsBusy(true);
+    try {
+      await optOutSms(serverPack.trip.tripId);
+      setSmsMessage('Offline SMS alerts disabled for this trip. Server contact removed.');
+    } catch {
+      const next = await enqueueAction({ type: 'sms_opt_out', tripId: serverPack.trip.tripId });
+      setPendingActions(next);
+      setSmsMessage('Server unreachable. SMS opt-out queued and will sync when back online.');
+    } finally {
+      setSmsBusy(false);
+    }
+  };
+
+  const handleEndServerTrip = async () => {
+    if (!serverPack?.trip?.tripId) return;
+    const tripId = serverPack.trip.tripId;
+    await clearLastTripPack();
+    if (isNetworkOffline) {
+      const next = await enqueueAction({ type: 'complete_trip', tripId });
+      setPendingActions(next);
+      setServerPack(null);
+      setSmsEnabled(false);
+      setSmsMessage('Offline: trip end queued. Server records will be deleted when online.');
+      return;
+    }
+    try {
+      await completeServerTrip(tripId);
+      setServerPack(null);
+      setSmsEnabled(false);
+      setSmsMessage('Trip ended. Server-side trip and contact records deleted.');
+    } catch {
+      const next = await enqueueAction({ type: 'complete_trip', tripId });
+      setPendingActions(next);
+      setSmsMessage('Server unreachable. End-trip queued and will sync when back online.');
+    }
+  };
+
+  const handleSendTestAlert = () => {
+    const entryId = `${Date.now()}-test`;
+    setActiveInAppAlert({
+      id: entryId,
+      tone: 'warn',
+      message: 'Test alert: in-app alerts and haptics are working on this device.',
+    });
+    setDismissedInAppAlertId(null);
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+      () => undefined
+    );
+  };
+
+  const handleForgetPhone = async () => {
+    setPhone('');
+    setRememberPhone(false);
+    await setRememberedPhone('');
+    setSmsMessage('Saved phone number forgotten on this device.');
+  };
+
+  const handleToggleTheme = () => {
+    const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    void savePersistedTheme(next);
   };
 
   const handleCheckFallbackLive = async (trainNumber: string) => {
@@ -1615,45 +2108,18 @@ export function HomeScreen() {
           <View style={styles.topbarActions}>
             <BrutalButton
               palette={palette}
-              label={theme === 'dark' ? 'Light theme' : 'Dark theme'}
+              label="Menu"
               variant="toolbar"
               size="sm"
-              accessibilityLabel={
-                theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'
-              }
+              accessibilityLabel="Open menu"
               leftIcon={
-                theme === 'dark' ? (
-                  <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
-                    <Circle cx={12} cy={12} r={4} stroke={palette.ink} strokeWidth={2.2} />
-                    <Line x1={12} y1={2} x2={12} y2={4} stroke={palette.ink} strokeWidth={2.2} />
-                    <Line x1={12} y1={20} x2={12} y2={22} stroke={palette.ink} strokeWidth={2.2} />
-                    <Line x1={2} y1={12} x2={4} y2={12} stroke={palette.ink} strokeWidth={2.2} />
-                    <Line x1={20} y1={12} x2={22} y2={12} stroke={palette.ink} strokeWidth={2.2} />
-                  </Svg>
-                ) : (
-                  <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
-                    <Path
-                      d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"
-                      stroke={palette.ink}
-                      strokeWidth={2.2}
-                    />
-                  </Svg>
-                )
+                <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
+                  <Line x1={3} y1={6} x2={21} y2={6} stroke={palette.ink} strokeWidth={2.4} />
+                  <Line x1={3} y1={12} x2={21} y2={12} stroke={palette.ink} strokeWidth={2.4} />
+                  <Line x1={3} y1={18} x2={21} y2={18} stroke={palette.ink} strokeWidth={2.4} />
+                </Svg>
               }
-              onPress={() => {
-                const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
-                setTheme(next);
-                void savePersistedTheme(next);
-              }}
-            />
-
-            <BrutalButton
-              palette={palette}
-              label="Check alert policy"
-              variant="toolbar"
-              size="sm"
-              accessibilityLabel="Open alert policy"
-              onPress={() => setIsAlertPolicyOpen(true)}
+              onPress={() => setMenuVisible(true)}
             />
           </View>
         </BrutalCard>
@@ -1681,7 +2147,7 @@ export function HomeScreen() {
         }
       >
         <Animated.View style={[styles.mainColumn, shakeAnimStyle]}>
-          {catalogError && (
+          {Boolean(catalogError) && (
             <View
               accessibilityRole="alert"
               style={[
@@ -1705,7 +2171,7 @@ export function HomeScreen() {
             >
               <Text style={[styles.cardHeaderTitle, { color: '#111111' }]}>Plan your trip</Text>
               <View style={styles.controlsRow}>
-                {(origin || interchange || destination || leg1TrainNo || leg2TrainNo) && (
+                {Boolean(origin || interchange || destination || leg1TrainNo || leg2TrainNo) && (
                   <BrutalButton
                     palette={palette}
                     label="Clear"
@@ -1813,19 +2279,19 @@ export function HomeScreen() {
                 onPress={() => setShowDatePicker(true)}
               />
 
-              {showDatePicker && (
-                <DateTimePicker
-                  value={parseYyyyMmDd(travelDate)}
-                  mode="date"
-                  display="default"
-                  onChange={(event: DateTimePickerEvent, selected?: Date) => {
-                    if (Platform.OS !== 'ios') setShowDatePicker(false);
-                    if (event.type === 'set' && selected) {
-                      setTravelDate(formatYyyyMmDdLocal(selected));
-                    }
-                  }}
-                />
-              )}
+              <DateTimePickerModal
+                visible={showDatePicker}
+                mode="date"
+                value={travelDate}
+                todayDateStr={todayDateStr}
+                palette={palette}
+                title="Choose travel date"
+                onSelectDate={(next) => {
+                  setTravelDate(next);
+                  setShowDatePicker(false);
+                }}
+                onClose={() => setShowDatePicker(false)}
+              />
 
               <Text style={[styles.groupLegend, { color: palette.muted, borderBottomColor: palette.border }]}>
                 2. TRAINS &amp; TIMES
@@ -1890,25 +2356,23 @@ export function HomeScreen() {
                 </View>
               </View>
 
-              {activeTimePicker !== null && (
-                <DateTimePicker
-                  value={parseHhMmToDate(
-                    activeTimePicker === 'leg1' ? leg1DepartureTime : leg2DepartureTime
-                  )}
-                  mode="time"
-                  is24Hour
-                  display="default"
-                  onChange={(event: DateTimePickerEvent, selected?: Date) => {
-                    const target = activeTimePicker;
-                    if (Platform.OS !== 'ios') setActiveTimePicker(null);
-                    if (event.type === 'set' && selected) {
-                      const next = formatTimeHhMm(selected);
-                      if (target === 'leg1') setLeg1DepartureTime(next);
-                      else setLeg2DepartureTime(next);
-                    }
-                  }}
-                />
-              )}
+              <DateTimePickerModal
+                visible={activeTimePicker !== null}
+                mode="time"
+                value={activeTimePicker === 'leg2' ? leg2DepartureTime : leg1DepartureTime}
+                todayDateStr={todayDateStr}
+                palette={palette}
+                title={
+                  activeTimePicker === 'leg2'
+                    ? 'Second train departure (IST)'
+                    : 'First train departure (IST)'
+                }
+                onSelectTime={(next) => {
+                  if (activeTimePicker === 'leg2') setLeg2DepartureTime(next);
+                  else setLeg1DepartureTime(next);
+                }}
+                onClose={() => setActiveTimePicker(null)}
+              />
             </View>
           </BrutalCard>
 
@@ -2409,7 +2873,7 @@ export function HomeScreen() {
             </View>
           </BrutalCard>
 
-          {/* Connection Alerts & Development Mode Cell-Tower Panel */}
+          {/* Connection alerts quick access */}
           <BrutalCard palette={palette}>
             <View
               style={[
@@ -2433,11 +2897,19 @@ export function HomeScreen() {
               <View style={styles.controlsRow}>
                 <BrutalButton
                   palette={palette}
-                  label="Open Alert Policy & History"
+                  label="Open alerts"
                   variant="secondary"
                   size="sm"
-                  accessibilityLabel="Open connection alert policy and history"
-                  onPress={() => setIsAlertPolicyOpen(true)}
+                  accessibilityLabel="Open connection alerts"
+                  onPress={() => setActiveTopbarPanel('alerts')}
+                />
+                <BrutalButton
+                  palette={palette}
+                  label="Alert history"
+                  variant="toolbar"
+                  size="sm"
+                  accessibilityLabel="Open alert history"
+                  onPress={() => setActiveTopbarPanel('history')}
                 />
                 <BrutalButton
                   palette={palette}
@@ -2449,15 +2921,6 @@ export function HomeScreen() {
                   onPress={handleEvaluateAlertNow}
                 />
               </View>
-
-              <CellLocatorDevPanel
-                palette={palette}
-                devModeEnabled={devModeEnabled}
-                onToggleDevMode={(next) => {
-                  setDevModeEnabled(next);
-                  void saveDevModeEnabled(next);
-                }}
-              />
             </View>
           </BrutalCard>
         </Animated.View>
@@ -2550,26 +3013,81 @@ export function HomeScreen() {
         onClose={() => setActivePickerModal(null)}
       />
 
-      <AlertPolicyModal
-        visible={isAlertPolicyOpen}
+      <HomeMenuDrawer
+        visible={menuVisible}
         palette={palette}
-        interchangeCode={interchange}
-        dynamicPolicy={dynamicPolicy}
-        isInsideAlertWindow={isInsideAlertWindow}
+        theme={theme}
+        alertHistoryCount={alertHistory.length}
+        pendingActionsCount={pendingActions.length}
+        serverHealthy={serverHealthy}
+        onToggleTheme={handleToggleTheme}
+        onOpenAlerts={() => {
+          setMenuVisible(false);
+          setActiveTopbarPanel('alerts');
+        }}
+        onOpenHistory={() => {
+          setMenuVisible(false);
+          setActiveTopbarPanel('history');
+        }}
+        onOpenCellLocator={() => {
+          setMenuVisible(false);
+          setActiveTopbarPanel('cell');
+        }}
+        onClose={() => setMenuVisible(false)}
+      />
+
+      <ConnectionAlertsModal
+        visible={activeTopbarPanel === 'alerts'}
+        palette={palette}
+        onClose={() => setActiveTopbarPanel(null)}
         monitoringLine={monitoringLine}
-        alertHistory={alertHistory}
+        alertStatusMessage={alertStatusMessage}
+        dynamicPolicy={dynamicPolicy}
+        interchangeCode={interchange}
+        isInsideAlertWindow={isInsideAlertWindow}
+        isConnectionThreatened={isConnectionThreatened}
+        nextFallback={activeFallbacks[0] ?? null}
         hasLiveForTrip={hasLiveForTrip && !isLeg1AfterLeg2}
+        serverHealthy={serverHealthy}
+        serverPackTripId={serverPack?.trip?.tripId ?? null}
+        serverTripActive={serverPack?.trip?.status === 'ACTIVE'}
+        isNetworkOffline={isNetworkOffline}
+        pendingActions={pendingActions}
+        smsEnabled={smsEnabled}
+        smsBusy={smsBusy}
+        smsMessage={smsMessage}
+        phone={phone}
+        rememberPhone={rememberPhone}
+        onPhoneChange={setPhone}
+        onRememberPhoneChange={setRememberPhone}
+        onToggleSms={handleToggleSms}
+        onSaveSms={handleSaveSms}
+        onForgetPhone={handleForgetPhone}
+        onEndServerTrip={handleEndServerTrip}
+        onSendTestAlert={handleSendTestAlert}
+        onEvaluateNow={handleEvaluateAlertNow}
+      />
+
+      <AlertHistoryModal
+        visible={activeTopbarPanel === 'history'}
+        palette={palette}
+        alertHistory={alertHistory}
+        onClearHistory={() => {
+          setAlertHistory([]);
+          void saveAlertHistory([]);
+        }}
+        onClose={() => setActiveTopbarPanel(null)}
+      />
+
+      <CellLocatorModal
+        visible={activeTopbarPanel === 'cell'}
+        palette={palette}
         devModeEnabled={devModeEnabled}
         onToggleDevMode={(next) => {
           setDevModeEnabled(next);
           void saveDevModeEnabled(next);
         }}
-        onEvaluateNow={handleEvaluateAlertNow}
-        onClearHistory={() => {
-          setAlertHistory([]);
-          void saveAlertHistory([]);
-        }}
-        onClose={() => setIsAlertPolicyOpen(false)}
+        onClose={() => setActiveTopbarPanel(null)}
       />
     </View>
   );

@@ -14,8 +14,8 @@ import {
 } from '../domain/payload-normalizer';
 import { buildIstIsoTimestamp } from '../domain/time';
 import type { ThemeMode } from '../theme/tokens';
+import { API_BASE_URL, buildApiUrl, isServerConfigured } from './api-config';
 
-const ENV_API_BASE_URL = (process.env.EXPO_PUBLIC_API_BASE_URL ?? '').trim().replace(/\/+$/, '');
 const ENV_LIVE_API_URL = (process.env.EXPO_PUBLIC_LIVE_TRAIN_API_URL ?? '').trim();
 const ENV_LIVE_API_KEY = (process.env.EXPO_PUBLIC_LIVE_TRAIN_API_KEY ?? '').trim();
 const ENV_LIVE_AUTH_MODE =
@@ -69,7 +69,7 @@ export function getLiveFeedConfig(): LiveFeedConfig {
 }
 
 export function isRemoteApiConfigured(): boolean {
-  return ENV_API_BASE_URL.length > 0;
+  return isServerConfigured();
 }
 
 export function hasLiveFeedSource(config: LiveFeedConfig): boolean {
@@ -452,7 +452,7 @@ export async function fetchLiveTrainObservation(
     throw new Error(`Live train data endpoint is not configured for ${query.trainNumber}.`);
   }
 
-  const cacheKey = `${config.endpointUrl || ENV_API_BASE_URL}#${query.trainNumber}#${query.travelDate}`;
+  const cacheKey = `${config.endpointUrl || API_BASE_URL}#${query.trainNumber}#${query.travelDate}`;
   const nowMs = Date.now();
 
   if (!options.forceRefresh) {
@@ -531,7 +531,7 @@ export async function fetchLiveTrainObservation(
       return normalized;
     }
 
-    const url = new URL(`${ENV_API_BASE_URL}/trains/status`);
+    const url = new URL(buildApiUrl('/api/trains/status'), API_BASE_URL || 'http://localhost:8787');
     url.searchParams.set('trainNumber', query.trainNumber);
     url.searchParams.set('travelDate', query.travelDate);
     const res = await fetchWithTimeout(url.toString(), {}, options.signal);
@@ -589,14 +589,13 @@ export async function fetchLiveTrainObservation(
 export async function syncTripToBackend(trip: Trip): Promise<boolean> {
   if (!isRemoteApiConfigured()) return false;
   try {
-    const res = await fetch(`${ENV_API_BASE_URL}/trips`, {
+    const res = await fetch(buildApiUrl('/api/trips'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(trip),
     });
     return res.ok;
-  } catch (err) {
-    console.error('[TransferIQ Trip Sync]', err);
+  } catch {
     return false;
   }
 }

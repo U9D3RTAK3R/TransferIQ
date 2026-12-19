@@ -12,7 +12,8 @@ import {
   fetchIrctcTrainSchedule,
   isIrctcCatalogConfigured,
 } from './irctc-catalog.ts';
-import type { Trip } from '../domain/index.ts';
+import { fetchLiveObservation } from './live.ts';
+import type { Trip, TrainObservation } from '../domain/index.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -199,15 +200,27 @@ export function createApiServer(opts?: { store?: ReturnType<typeof createStore>;
     }
 
     if (method === 'GET' && statusMatch) {
-      // For local dev, report unavailable unless observation cached; frontend can still show schedule-only.
       const trainNumber = url.searchParams.get('trainNumber') ?? '';
       const travelDate = url.searchParams.get('travelDate') ?? '';
       if (!trainNumber || !travelDate) return json(res, 400, { error: 'Missing trainNumber or travelDate' });
-      const obs = store.observations.get(`${trainNumber}#${travelDate}`);
-      if (obs) return json(res, 200, obs);
+
+      let liveObs: TrainObservation | null = null;
+      try {
+        liveObs = await fetchLiveObservation(trainNumber, travelDate);
+      } catch (error) {
+        console.error('[transferiq-api] live status fetch failed:', error instanceof Error ? error.message : error);
+      }
+      if (liveObs && liveObs.provenance.dataState !== 'unavailable') {
+        recordObservation(store, liveObs);
+        return json(res, 200, liveObs);
+      }
+
+      const cachedObs = store.observations.get(`${trainNumber}#${travelDate}`);
+      if (cachedObs) return json(res, 200, cachedObs);
+
       return json(res, 200, {
         trainNumber, travelDate, delayMinutes: 0,
-        provenance: { provider: 'local_dev', providerClass: 'demo', observationTime: null, retrievalTime: new Date().toISOString(), dataState: 'unavailable', confidenceScore: 0, note: 'No live feed in local dev server; showing timetable-based status.' }
+        provenance: { provider: 'local_dev', providerClass: 'demo', observationTime: null, retrievalTime: new Date().toISOString(), dataState: 'unavailable', confidenceScore: 0, note: 'Live feed unavailable or not configured; showing timetable-based status.' }
       });
     }
 

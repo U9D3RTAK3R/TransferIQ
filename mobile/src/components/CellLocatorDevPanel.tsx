@@ -113,7 +113,7 @@ export function CellLocatorDevPanel({
       setLatestGpsFix(gpsFix);
 
       if (!caps.nativeAvailable) {
-        setScanError(caps.reason ?? 'Requires development build (Android)');
+        setScanError(caps.reason ?? 'Cell scanning needs an Android development build (unavailable in Expo Go)');
         if (gpsFix) {
           const fallbackMatch = lookupStationByTower(null, []);
           const nextEntries = await appendCellDevLog({
@@ -323,7 +323,7 @@ export function CellLocatorDevPanel({
               ]}
             >
               <Text selectable style={styles.noticeText}>
-                {capabilities.reason ?? 'Requires development build (Android)'}. Running in Expo Go
+                {capabilities.reason ?? 'Cell scanning needs an Android development build (unavailable in Expo Go)'}. Running in Expo Go
                 stub mode; GPS check and log export remain available.
               </Text>
             </View>

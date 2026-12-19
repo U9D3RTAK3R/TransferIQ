@@ -251,7 +251,7 @@ export async function getCellLocatorCapabilities(): Promise<CellLocatorCapabilit
     return {
       nativeAvailable: false,
       supported: false,
-      reason: 'Requires development build (Android)',
+      reason: 'Cell scanning needs an Android development build (unavailable in Expo Go)',
       fineLocation: fineGranted ? 'granted' : 'denied',
       locationServicesEnabled: servicesEnabled,
     };
@@ -274,7 +274,7 @@ export async function getCellLocatorCapabilities(): Promise<CellLocatorCapabilit
     return {
       nativeAvailable: false,
       supported: false,
-      reason: 'Requires development build (Android)',
+      reason: 'Cell scanning needs an Android development build (unavailable in Expo Go)',
       fineLocation: 'denied',
       locationServicesEnabled: false,
     };
@@ -306,7 +306,7 @@ export async function requestCellLocationPermission(): Promise<'granted' | 'deni
 export async function scanCellTowersSnapshot(): Promise<CellSnapshot> {
   const native = getNativeCellLocator();
   if (!native) {
-    throw new Error('Requires development build (Android)');
+    throw new Error('Cell scanning needs an Android development build (unavailable in Expo Go)');
   }
   return native.getCellSnapshotAsync();
 }
