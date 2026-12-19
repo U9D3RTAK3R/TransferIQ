@@ -1,6 +1,8 @@
 import {
   buildGaugeViewModel,
+  computeTripExpiry,
   evaluateConnection,
+  normalizePhoneE164,
   type FallbackOption,
   type StationMetadata,
   type TrainObservation,
@@ -16,26 +18,18 @@ import type { TripContactRecord, TripPackViewModel, TripRecord } from './types.t
 import { maybeSendSmsForEvaluation } from './alerts.ts';
 import type { Notifier } from './notifier.ts';
 
-function normalizePhone(raw: string): string | null {
-  const trimmed = raw.trim();
-  const cleaned = trimmed.replace(/[\s-()]/g, '');
-  if (!/^\+[1-9]\d{7,14}$/.test(cleaned)) return null;
-  return cleaned;
-}
-
 function buildTripRecord(input: Trip, nowIso: string): TripRecord {
-  const journeyStartIso = input.leg1.scheduledDepartureIso;
-  const journeyEndIso = input.leg2.scheduledArrivalIso;
-  const journeyMinutes = Math.max(1, Math.round((Date.parse(journeyEndIso) - Date.parse(journeyStartIso)) / 60_000));
-  const bufferMinutes = Math.min(720, Math.max(120, Math.round(journeyMinutes * 0.3)));
-  const expiresAtIso = new Date(Date.parse(journeyEndIso) + bufferMinutes * 60_000).toISOString();
+  const expiry = computeTripExpiry({
+    journeyStartIso: input.leg1.scheduledDepartureIso,
+    journeyEndIso: input.leg2.scheduledArrivalIso,
+  });
   return {
     ...input,
     status: 'ACTIVE',
     createdAtIso: nowIso,
-    journeyStartIso,
-    journeyEndIso,
-    expiresAtIso,
+    journeyStartIso: expiry.journeyStartIso,
+    journeyEndIso: expiry.journeyEndIso,
+    expiresAtIso: expiry.expiresAtIso,
     smsAlertsEnabled: false,
   };
 }
@@ -194,7 +188,7 @@ export function upsertSmsOptIn(store: AppStore, tripId: string, phoneRaw: string
   if (!trip) return { ok: false, error: 'Trip not found' };
   if (trip.status !== 'ACTIVE') return { ok: false, error: 'Trip is not active' };
   if (!consent) return { ok: false, error: 'Consent is required' };
-  const phone = normalizePhone(phoneRaw);
+  const phone = normalizePhoneE164(phoneRaw);
   if (!phone) return { ok: false, error: 'Invalid phone number. Use E.164 format, e.g. +919876543210' };
   const ttlEpochSeconds = Math.floor(Date.parse(trip.expiresAtIso) / 1000);
   const record: TripContactRecord = { tripId, phoneE164: phone, consentAtIso: nowIso, channel: 'sms', status: 'ACTIVE', ttlEpochSeconds, createdAtIso: nowIso };

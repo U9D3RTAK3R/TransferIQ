@@ -1,4 +1,4 @@
-import type { TrainObservation, Trip } from '../domain/index.ts';
+import { maskPhoneNumber, type TrainObservation, type Trip } from '../domain/index.ts';
 import type { TripContactRecord, TripRecord } from './types.ts';
 
 export interface AppStore {
@@ -25,7 +25,5 @@ export function putObservation(store: AppStore, obs: TrainObservation): void {
 }
 
 export function maskPhone(phone: string): string {
-  const digits = phone.replace(/\D/g, '');
-  if (digits.length <= 4) return '****';
-  return `${phone.slice(0, 3)}******${digits.slice(-2)}`;
+  return maskPhoneNumber(phone);
 }
