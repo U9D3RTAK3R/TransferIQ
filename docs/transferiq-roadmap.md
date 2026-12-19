@@ -6,7 +6,7 @@
 
 ## Status snapshot
 - **Last updated:** 2026-12-19
-- **Current phase:** P0-P3/P5 local MVP working; P4 partially wired (mock SMS + policy + integration test). P6/P7 pending.
+- **Current phase:** P0-P3/P5 local MVP working; P4 partially wired (mock+SNS adapter, policy, API integration tests). P6/P7 pending.
 - **Mode:** Local development first; AWS wiring after basic functionality is stable
 
 ## Confirmed decisions
@@ -121,14 +121,14 @@
   - [ ] Tests: threshold, escalation, dedup, quiet hours, timetable-only.
   - Notes:
 
-- [~] **P4.2 Outbound SMS dispatcher (adapter-based)** (Mock + SNS adapter classes exist; SNS path not fully wired/infra-tested)
+- [~] **P4.2 Outbound SMS dispatcher (adapter-based)** (Mock + SNS adapter classes exist; local server can select SNS via env; AWS path/infra not fully wired/tested)
   - [ ] `Notifier` interface: `sendSms({to, body, tripId, idempotencyKey})`.
   - [ ] Local `MockSmsSender` (console + in-memory outbox).
   - [ ] AWS `SnsSmsSender` (SNS Publish to PhoneNumber, transient).
   - [ ] Trigger only when `smsAlertsEnabled == true` and policy says notify.
   - Notes:
 
-- [~] **P4.3 Wire evaluation -> notification (local + AWS path)** (local pack refresh triggers SMS on opt-in+policy; AWS evaluator/SFN path still needs contacts/phone delivery path)
+- [~] **P4.3 Wire evaluation -> notification (local + AWS path)** (local pack refresh/opt-in triggers SMS on policy with dedup; AWS evaluator/SFN path still needs contacts/phone delivery path)
   - [ ] Local: in-process event after evaluation.
   - [ ] AWS: EventBridge/SQS -> evaluator -> Step Functions/dispatcher path.
   - [ ] Evaluator handles leg 2 updates (GSI/dual lookup/contract fix).
@@ -157,7 +157,7 @@
   - Notes:
 
 ## Phase 6 — AWS hardening (when local is stable) (P2)
-- [~] **P6.1 CDK resources/IAM** (added Leg2 GSI for evaluator; contacts table/SMS IAM/routes still pending)
+- [~] **P6.1 CDK resources/IAM** (added Leg2 GSI for evaluator; contacts table/SMS IAM/routes/expiry TTL/scheduler still pending)
   - [ ] Add Contacts table (TTL) + any SMS state storage needed.
   - [ ] Add API routes for sms opt-in/out/complete.
   - [ ] Lambda IAM for SNS Publish SMS + DynamoDB contact table.
@@ -239,6 +239,7 @@
 
 
 ## Progress log
+- 2026-12-19: Added SMS policy-aligned local send path, dev observation endpoint, API integration tests, offline action queue, SNS adapter, leg2 GSI fix. Commits: f19f12c, 61720a5, d984660, 9dacf28, ed7b6bd, 7e55e56, 4faa6fb, 1dcc683, eaba184, f917971, d332746, 0089de6, 42bcb06.
 - 2026-12-19: Implemented local MVP vertical slice.
   - Added server gauge model with time-based leg1->interchange->leg2 handoff (`backend/domain/gauge.ts`) + tests.
   - Added local server-driven API (`backend/server/dev-api.ts`) with in-memory store, mock SMS notifier, trip create/pack/sms opt-in/complete endpoints.
