@@ -52,17 +52,32 @@ async function findTripsForTrain(
   trainNumber: string,
   travelDate: string
 ): Promise<Trip[]> {
-  const res = await ddb.send(
-    new QueryCommand({
-      TableName: tripsTable,
-      IndexName: 'TrainDateIndex',
-      KeyConditionExpression: 'leg1TrainKey = :key',
-      ExpressionAttributeValues: {
-        ':key': `${trainNumber}#${travelDate}`,
-      },
-    })
-  );
-  return (res.Items ?? []) as Trip[];
+  const key = `${trainNumber}#${travelDate}`;
+  const [leg1Res, leg2Res] = await Promise.all([
+    ddb.send(
+      new QueryCommand({
+        TableName: tripsTable,
+        IndexName: 'TrainDateIndex',
+        KeyConditionExpression: 'leg1TrainKey = :key',
+        ExpressionAttributeValues: { ':key': key },
+      })
+    ),
+    ddb.send(
+      new QueryCommand({
+        TableName: tripsTable,
+        IndexName: 'TrainDateIndexLeg2',
+        KeyConditionExpression: 'leg2TrainKey = :key',
+        ExpressionAttributeValues: { ':key': key },
+      })
+    ).catch(() => ({ Items: [] as any[] })),
+  ]);
+  const items = [...((leg1Res.Items ?? []) as Trip[]), ...((leg2Res.Items ?? []) as Trip[])];
+  const seen = new Set<string>();
+  return items.filter((t) => {
+    if (seen.has(t.tripId)) return false;
+    seen.add(t.tripId);
+    return true;
+  });
 }
 
 export async function processObservationUpdate(

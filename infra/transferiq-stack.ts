@@ -46,6 +46,10 @@ export class TransferIqStack extends cdk.Stack {
       indexName: 'TrainDateIndex',
       partitionKey: { name: 'leg1TrainKey', type: dynamodb.AttributeType.STRING },
     });
+    tripsTable.addGlobalSecondaryIndex({
+      indexName: 'TrainDateIndexLeg2',
+      partitionKey: { name: 'leg2TrainKey', type: dynamodb.AttributeType.STRING },
+    });
 
     const alertDedupTable = new dynamodb.Table(this, 'AlertDeduplicationTable', {
       partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },

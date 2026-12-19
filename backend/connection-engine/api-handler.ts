@@ -106,6 +106,7 @@ export async function apiHandler(event: ApiGatewayHttpEvent): Promise<ApiGateway
           pk: `TRIP#${trip.tripId}`,
           sk: 'META',
           leg1TrainKey: `${trip.leg1.trainNumber}#${trip.travelDate}`,
+          leg2TrainKey: `${trip.leg2.trainNumber}#${trip.travelDate}`,
           ...trip,
         },
       })
