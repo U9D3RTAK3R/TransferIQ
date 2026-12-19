@@ -2,7 +2,7 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { StaticCatalogLoader } from '../connection-engine/static-catalog-loader.ts';
-import { buildTripPack, completeTrip, createTrip, createTripFromSelection, getTrip, listCorridorTrains, listStations, recordObservation, removeSmsOptIn, upsertSmsOptIn } from './service.ts';
+import { buildTripPack, completeTrip, createTrip, createTripFromSelection, getTrip, listCorridorTrains, listStations, recordObservation, removeSmsOptIn, updateTripPreferences, upsertSmsOptIn } from './service.ts';
 import { createStore } from './store.ts';
 import { MockSmsSender } from './notifier.ts';
 import type { Trip } from '../domain/index.ts';
@@ -82,6 +82,18 @@ export function createApiServer() {
       createTrip(store, body as Trip, nowIso);
       const pack = await buildTripPack(store, catalog, body.tripId, nowIso, { refreshLive: true, notifier });
       return json(res, 201, { tripId: body.tripId, pack });
+    }
+
+    const prefsMatch = url.pathname.match(/^\/api\/trips\/([^/]+)\/preferences$/);
+    if (method === 'PATCH' && prefsMatch) {
+      const body = await readBody(req) as any;
+      const updated = updateTripPreferences(store, decodeURIComponent(prefsMatch[1]), {
+        minTransferMinutes: body?.minTransferMinutes,
+        alertThresholdMinutes: body?.alertThresholdMinutes,
+      }, nowIso);
+      if (!updated) return json(res, 404, { error: 'Trip not found' });
+      const pack = await buildTripPack(store, catalog, updated.tripId, nowIso, { refreshLive: false, notifier });
+      return json(res, 200, { ok: true, pack });
     }
 
     const packMatch = url.pathname.match(/^\/api\/trips\/([^/]+)\/pack$/);

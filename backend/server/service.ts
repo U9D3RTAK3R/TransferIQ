@@ -308,6 +308,25 @@ export async function buildTripPack(
   };
 }
 
+export function updateTripPreferences(
+  store: AppStore,
+  tripId: string,
+  patch: { minTransferMinutes?: number; alertThresholdMinutes?: number },
+  nowIso = new Date().toISOString(),
+): TripRecord | null {
+  const trip = store.trips.get(tripId);
+  if (!trip) return null;
+  if (typeof patch.minTransferMinutes === 'number' && Number.isFinite(patch.minTransferMinutes)) {
+    trip.minTransferMinutes = Math.max(1, Math.round(patch.minTransferMinutes));
+  }
+  if (typeof patch.alertThresholdMinutes === 'number' && Number.isFinite(patch.alertThresholdMinutes)) {
+    trip.alertThresholdMinutes = Math.max(0, Math.round(patch.alertThresholdMinutes));
+  }
+  trip.updatedAt = nowIso;
+  store.trips.set(tripId, trip);
+  return trip;
+}
+
 export function recordObservation(store: AppStore, obs: TrainObservation): void {
   putObservation(store, obs);
 }
