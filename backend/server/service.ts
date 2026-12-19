@@ -257,12 +257,6 @@ export async function buildTripPack(
   const leg2Obs = getLatestObservation(store, trip.leg2.trainNumber, trip.travelDate);
   const evaluation = evaluateConnection(trip, leg1Obs, leg2Obs, { nowIso });
 
-  if (options.notifier) {
-    await maybeSendSmsForEvaluation(store, options.notifier, trip, evaluation, nowIso).catch(() => {
-      // never fail pack build because SMS send failed
-    });
-  }
-
   const schedules = schedulesForTrip(catalog, trip);
   const fallbackOptions: FallbackOption[] = findFallbackServices({
     interchangeStation: trip.interchange,
@@ -272,6 +266,12 @@ export async function buildTripPack(
     excludeTrainNumber: trip.leg2.trainNumber,
     schedules,
   }).slice(0, 6);
+
+  if (options.notifier) {
+    await maybeSendSmsForEvaluation(store, options.notifier, trip, evaluation, fallbackOptions, nowIso).catch(() => {
+      // never fail pack build because SMS send failed
+    });
+  }
 
   const leg1Schedule = catalog.getTrainSchedule(trip.leg1.trainNumber);
   const leg2Schedule = catalog.getTrainSchedule(trip.leg2.trainNumber);

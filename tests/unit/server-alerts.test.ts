@@ -27,7 +27,7 @@ test('sms not sent when opt-in disabled', async () => {
   const trip = createTrip(store, makeTrip());
   const pack = (await buildTripPack(store, catalog, trip.tripId, '2026-12-18T07:00:00.000Z'))!;
   const notifier = new MockSmsSender();
-  const res = await maybeSendSmsForEvaluation(store, notifier, pack.trip, { ...pack.latestEvaluation, riskLevel: 'AT_RISK', conservativeSlackMinutes: 2, timetableOnlyMode: false });
+  const res = await maybeSendSmsForEvaluation(store, notifier, pack.trip, { ...pack.latestEvaluation, riskLevel: 'AT_RISK', conservativeSlackMinutes: 2, timetableOnlyMode: false }, pack.fallbackOptions);
   assert.equal(res.sent, false);
   assert.equal(notifier.outbox.length, 0);
 });
@@ -40,12 +40,12 @@ test('sms sent when enabled and policy notifies; dedup suppresses repeat', async
   const notifier = new MockSmsSender();
   const evalAtRisk = { ...pack.latestEvaluation, riskLevel: 'AT_RISK' as const, conservativeSlackMinutes: 2, explanation: 'Tight transfer' };
 
-  const first = await maybeSendSmsForEvaluation(store, notifier, pack.trip, evalAtRisk, '2026-12-18T07:00:00.000Z');
+  const first = await maybeSendSmsForEvaluation(store, notifier, pack.trip, evalAtRisk, pack.fallbackOptions, '2026-12-18T07:00:00.000Z');
   assert.equal(first.sent, true);
   assert.equal(notifier.outbox.length, 1);
   assert.match(notifier.outbox[0].body, /AT_RISK/);
 
-  const second = await maybeSendSmsForEvaluation(store, notifier, pack.trip, evalAtRisk, '2026-12-18T07:05:00.000Z');
+  const second = await maybeSendSmsForEvaluation(store, notifier, pack.trip, evalAtRisk, pack.fallbackOptions, '2026-12-18T07:05:00.000Z');
   assert.equal(second.sent, false);
   assert.equal(notifier.outbox.length, 1);
 });
