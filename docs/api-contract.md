@@ -17,6 +17,9 @@ Base: `/api` (Vite proxies to `localhost:8787` in dev). JSON only.
 - `POST /api/trips/{tripId}/complete` -> deletes trip/contact/dedup server-side
 - `POST /api/webhooks/sms/inbound` -> `501` placeholder (reserved for future provider-authenticated STOP/STATUS/START)
 - `GET /api/debug/sms-outbox` (dev only) -> masked mock SMS outbox
+- `POST /api/dev/observations` (dev only) -> inject a train observation into store (simulates live feed)
+
+Debug/testing: `nowIso=<ISO>` query param is supported by local dev server to make time deterministic in tests.
 
 ## TripPackViewModel (UI renders this)
 Contains: `trip` (incl. status/expiresAtIso/smsAlertsEnabled), `latestEvaluation` (risk/slack/explanation/states), `fallbackOptions`, `gauge` (stops/segments/trainPercent/phase/phaseLabel/positionLabel), `notificationState` (enabled/maskedPhone), `dataFreshnessNote`, `serverTimeIso`.

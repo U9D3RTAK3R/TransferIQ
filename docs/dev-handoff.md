@@ -6,7 +6,7 @@ Short context so a developer/agent can pick up quickly. See also `docs/transferi
 - **Server-driven UI:** frontend renders server pack DTOs only (no business logic/imports from `backend/*`). Main UI: `frontend/src/App.tsx`.
 - **Local API server:** `backend/server/dev-api.ts` (`npm run dev:api`, port 8787). Vite proxies `/api` (`frontend/vite.config.ts`).
 - **Core flow works locally:** create trip (selection-based) -> server builds trip+evaluation+fallbacks+gauge pack -> UI renders. SMS opt-in/out + end-trip work.
-- **Tests passing:** `npm test` (24 pass), `npm run typecheck` passes.
+- **Tests passing:** `npm test` (25 pass, includes API integration flow), `npm run typecheck` passes.
 
 ## Key decisions / why
 - **Server-driven over client-eval:** user required no UI business logic. Frontend caches last server pack for offline display (no recompute). This keeps one source of truth and fits “server sends SMS when offline notifications enabled”.
@@ -24,10 +24,10 @@ Short context so a developer/agent can pick up quickly. See also `docs/transferi
 - `docs/transferiq-roadmap.md` — roadmap/checklist (update as you go).
 
 ## Known gaps / next steps
-- Live status in local dev defaults to unavailable unless observation injected/cached; wire real provider fetch path/server refresh policy.
+- Live status: server attempts provider fetch on `refresh=1` when `LIVE_TRAIN_API_URL`/`AUTHORIZED_FEED_*` is configured; otherwise stays timetable-only. Needs real provider config + better refresh policy/caching.
 - Alert policy is simplified in server alerts (should align fully with `backend/notifications/policy.ts` semantics / quiet-hours escalation rules).
 - Auto-expiry is lazy (on access); add scheduled/background cleanup for AWS path.
-- No Playwright e2e yet; add when UI/API stabilizes (threshold reached soon).
+- No Playwright e2e yet; API integration test exists (`tests/integration/api-sms-flow.test.ts`). Add Playwright when UI stabilizes.
 - AWS adapters/CDK for contacts table + SNS SMS + inbound webhook design still pending (see roadmap P4/P6/P7).
 - Frontend offline mutation queue (end/opt-out while offline) not implemented; offline currently shows cached snapshot only.
 
@@ -36,3 +36,7 @@ Short context so a developer/agent can pick up quickly. See also `docs/transferi
 - `npm run dev` — frontend (proxies `/api`)
 - `npm test` — unit tests
 - `npm run typecheck` — TS checks
+
+## Notes
+- Local dev server supports `nowIso` query param for deterministic tests.
+- Dev-only endpoints: `/api/debug/sms-outbox`, `/api/dev/observations` (simulate live feed).

@@ -2,7 +2,7 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { StaticCatalogLoader } from '../connection-engine/static-catalog-loader.ts';
-import { buildTripPack, completeTrip, createTrip, createTripFromSelection, getTrip, listCorridorTrains, listStations, removeSmsOptIn, upsertSmsOptIn } from './service.ts';
+import { buildTripPack, completeTrip, createTrip, createTripFromSelection, getTrip, listCorridorTrains, listStations, recordObservation, removeSmsOptIn, upsertSmsOptIn } from './service.ts';
 import { createStore } from './store.ts';
 import { MockSmsSender } from './notifier.ts';
 import type { Trip } from '../domain/index.ts';
@@ -35,14 +35,24 @@ async function readBody(req: http.IncomingMessage): Promise<any> {
 
 function notFound(res: http.ServerResponse) { json(res, 404, { error: 'Not found' }); }
 
-const server = http.createServer(async (req, res) => {
+export function createApiServer() {
+  return http.createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
   const method = req.method ?? 'GET';
   if (method === 'OPTIONS') { json(res, 204, {}); return; }
 
   try {
-    if (method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true, serverTimeIso: new Date().toISOString() });
+    const nowIso = url.searchParams.get('nowIso') ?? new Date().toISOString();
+    if (method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true, serverTimeIso: nowIso });
     if (method === 'GET' && url.pathname === '/api/debug/sms-outbox') return json(res, 200, { messages: notifier.listOutbox().map(m => ({ ...m, to: m.to ? m.to.replace(/\d(?=\d{2}$)/g, '*') : null })) });
+
+    // Dev-only: inject a train observation (simulates live feed) so local SMS/evaluation flow can be verified.
+    if (method === 'POST' && url.pathname === '/api/dev/observations') {
+      const body = await readBody(req) as any;
+      if (!body?.trainNumber || !body?.travelDate || !body?.provenance) return json(res, 400, { error: 'Invalid observation payload' });
+      recordObservation(store, body);
+      return json(res, 200, { ok: true });
+    }
     if (method === 'GET' && url.pathname === '/api/stations') return json(res, 200, { stations: listStations(catalog) });
     if (method === 'GET' && url.pathname === '/api/corridors') {
       const from = url.searchParams.get('from') ?? '';
@@ -63,21 +73,21 @@ const server = http.createServer(async (req, res) => {
           leg2TrainNumber: body.leg2TrainNumber,
           minTransferMinutes: body.minTransferMinutes,
           alertThresholdMinutes: body.alertThresholdMinutes,
-        });
+        }, nowIso);
         if (!result.ok) return json(res, 400, { error: result.error });
-        const pack = await buildTripPack(store, catalog, result.trip.tripId, new Date().toISOString(), { refreshLive: true, notifier });
+        const pack = await buildTripPack(store, catalog, result.trip.tripId, nowIso, { refreshLive: true, notifier });
         return json(res, 201, { tripId: result.trip.tripId, pack });
       }
       if (!body?.tripId || !body?.leg1?.trainNumber || !body?.leg2?.trainNumber) return json(res, 400, { error: 'Invalid trip payload' });
-      createTrip(store, body as Trip);
-      const pack = await buildTripPack(store, catalog, body.tripId, new Date().toISOString(), { refreshLive: true, notifier });
+      createTrip(store, body as Trip, nowIso);
+      const pack = await buildTripPack(store, catalog, body.tripId, nowIso, { refreshLive: true, notifier });
       return json(res, 201, { tripId: body.tripId, pack });
     }
 
     const packMatch = url.pathname.match(/^\/api\/trips\/([^/]+)\/pack$/);
     if (method === 'GET' && packMatch) {
       const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
-      const pack = await buildTripPack(store, catalog, decodeURIComponent(packMatch[1]), new Date().toISOString(), { refreshLive: refresh, notifier });
+      const pack = await buildTripPack(store, catalog, decodeURIComponent(packMatch[1]), nowIso, { refreshLive: refresh, notifier });
       if (!pack) return json(res, 404, { error: 'Trip not found' });
       return json(res, 200, pack);
     }
@@ -85,7 +95,7 @@ const server = http.createServer(async (req, res) => {
     const smsMatch = url.pathname.match(/^\/api\/trips\/([^/]+)\/notifications\/sms$/);
     if (smsMatch && method === 'POST') {
       const body = await readBody(req) as { phoneE164?: string; consent?: boolean };
-      const result = upsertSmsOptIn(store, decodeURIComponent(smsMatch[1]), body.phoneE164 ?? '', Boolean(body.consent));
+      const result = upsertSmsOptIn(store, decodeURIComponent(smsMatch[1]), body.phoneE164 ?? '', Boolean(body.consent), nowIso);
       if (!result.ok) return json(res, 400, { error: result.error });
       return json(res, 200, { ok: true, notificationState: { enabled: true, maskedPhone: result.maskedPhone } });
     }
@@ -97,7 +107,7 @@ const server = http.createServer(async (req, res) => {
 
     const completeMatch = url.pathname.match(/^\/api\/trips\/([^/]+)\/complete$/);
     if (completeMatch && method === 'POST') {
-      const ok = completeTrip(store, decodeURIComponent(completeMatch[1]));
+      const ok = completeTrip(store, decodeURIComponent(completeMatch[1]), nowIso);
       if (!ok) return json(res, 404, { error: 'Trip not found' });
       return json(res, 200, { ok: true, deleted: true });
     }
@@ -127,8 +137,17 @@ const server = http.createServer(async (req, res) => {
     return json(res, 500, { error: err instanceof Error ? err.message : 'Internal error' });
   }
 });
+}
 
-const port = Number(process.env.PORT ?? 8787);
-server.listen(port, () => {
-  console.log(`[transferiq-api] listening on http://localhost:${port}`);
-});
+export function startApiServer(port = Number(process.env.PORT ?? 8787)) {
+  const server = createApiServer();
+  server.listen(port, () => {
+    console.log(`[transferiq-api] listening on http://localhost:${port}`);
+  });
+  return server;
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+if (isMain) {
+  startApiServer();
+}
