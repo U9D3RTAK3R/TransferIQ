@@ -6,7 +6,7 @@ Short context so a developer/agent can pick up quickly. See also `docs/transferi
 - **Server-driven UI:** frontend renders server pack DTOs only (no business logic/imports from `backend/*`). Main UI: `frontend/src/App.tsx`.
 - **Local API server:** `backend/server/dev-api.ts` (`npm run dev:api`, port 8787). Vite proxies `/api` (`frontend/vite.config.ts`).
 - **Core flow works locally:** create trip (selection-based) -> server builds trip+evaluation+fallbacks+gauge pack -> UI renders. SMS opt-in/out + end-trip work.
-- **Tests passing:** `npm test` (29 pass, includes API integration flows), `npm run typecheck` passes.
+- **Tests passing:** `npm test` (38 pass, includes unit + API integration flows), `npm run build` (typecheck + lambda bundles + frontend), `npm run simulate` pass.
 
 ## Key decisions / why
 - **Server-driven over client-eval:** user required no UI business logic. Frontend caches last server pack for offline display (no recompute). This keeps one source of truth and fits “server sends SMS when offline notifications enabled”.
@@ -28,7 +28,9 @@ Short context so a developer/agent can pick up quickly. See also `docs/transferi
 - Alert policy is simplified in server alerts (should align fully with `backend/notifications/policy.ts` semantics / quiet-hours escalation rules).
 - Auto-expiry is lazy (on access); add scheduled/background cleanup for AWS path.
 - No Playwright e2e yet; API integration test exists (`tests/integration/api-sms-flow.test.ts`). Add Playwright when UI stabilizes.
-- AWS adapters/CDK for contacts table + SNS SMS + inbound webhook design still pending (see roadmap P4/P6/P7).
+- AWS path is wired in code/CDK (`TripContactsTable`, SMS opt-in/out/complete routes, direct SNS SMS publish, leg-2 GSI + fixed evaluator bug, `STATIC_CATALOG_DIR` fallback task), but not deployed/tested against live AWS.
+- `docs/adr-inbound-sms.md` defines planned inbound SMS grammar/security/adapter interface; webhook remains `501`.
+- Remaining ops/testing: live-feed provider config + throttling, scheduled background expiry sweep, India DLT/sender-ID checklist, `cdk synth` / live AWS deploy verification, Playwright e2e when UI stabilizes.
 - Frontend offline mutation queue implemented for SMS opt-in/out and end-trip (localStorage). Needs better UX/conflict handling + retry telemetry.
 
 ## Commands

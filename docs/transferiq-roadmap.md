@@ -6,7 +6,7 @@
 
 ## Status snapshot
 - **Last updated:** 2026-12-19
-- **Current phase:** P0-P3/P5 local MVP working; P4 partially wired (mock+SNS adapter, policy, API integration tests). P6/P7 pending.
+- **Current phase:** P0-P5 local MVP complete; P4/P6 AWS path wired in code/CDK (unverified against live AWS); P7.1 ADR documented.
 - **Mode:** Local development first; AWS wiring after basic functionality is stable
 
 ## Confirmed decisions
@@ -23,8 +23,8 @@
 - [x] Frontend imports backend code and computes logic (`frontend/src/App.tsx`, `frontend/src/utils/route-gauge.ts`, `frontend/src/notifications/dynamic-alert-engine.ts`, `frontend/src/api/client.ts`). (fixed in MVP refactor)
 - [ ] Duplicate alert logic (backend `backend/notifications/policy.ts`/`dispatcher.ts` vs frontend dynamic alert engine/sender).
 - [~] Backend API exists but is not the UI source of truth (`backend/connection-engine/api-handler.ts`). (local server-driven API added: `backend/server/dev-api.ts`; AWS handler still legacy)
-- [ ] Evaluator only watches leg 1 (`leg1TrainKey`); leg-2 updates may not trigger evaluation.
-- [ ] Step Functions fallback task gets no schedules (`fallback-task.ts` defaults to `[]`).
+- [x] **Evaluator handles leg 1 & leg 2 updates** (`leg1TrainKey` + `leg2TrainKey` GSIs; fixed leg-2 observation assignment bug in `backend/connection-engine/evaluator-handler.ts`).
+- [x] **Step Functions fallback task loads catalog schedules** (`STATIC_CATALOG_DIR` support in `backend/connection-engine/fallback-task.ts`).
 - [x] Leg1->Leg2 tracking bug: gauge marker was live-current-match only; no time-based handoff (`frontend/src/utils/route-gauge.ts`). (fixed in server `backend/domain/gauge.ts`)
 - [~] No SMS/contact model, no opt-in endpoints, no per-user SMS send, no trip-complete/delete lifecycle. (local MVP added: opt-in/out/complete, ephemeral contact, mock SMS sender; AWS/SNS wiring pending)
 - [x] No local backend HTTP dev server entrypoint. (`backend/server/dev-api.ts`, `npm run dev:api`)
@@ -128,7 +128,7 @@
   - [ ] Trigger only when `smsAlertsEnabled == true` and policy says notify.
   - Notes:
 
-- [~] **P4.3 Wire evaluation -> notification (local + AWS path)** (local pack refresh/opt-in triggers SMS on policy with dedup; AWS evaluator/SFN path still needs contacts/phone delivery path)
+- [x] **P4.3 Wire evaluation -> notification (local + AWS path)** (local pack refresh/opt-in triggers SMS on policy with dedup; AWS evaluator fixes leg2 bug, fallback-task loads `STATIC_CATALOG_DIR`, dispatcher supports per-trip `TripContactsTable` direct SNS SMS)
   - [ ] Local: in-process event after evaluation.
   - [ ] AWS: EventBridge/SQS -> evaluator -> Step Functions/dispatcher path.
   - [ ] Evaluator handles leg 2 updates (GSI/dual lookup/contract fix).
@@ -157,7 +157,7 @@
   - Notes:
 
 ## Phase 6 — AWS hardening (when local is stable) (P2)
-- [~] **P6.1 CDK resources/IAM** (added Leg2 GSI for evaluator; contacts table/SMS IAM/routes/expiry TTL/scheduler still pending)
+- [x] **P6.1 CDK resources/IAM** (`TripContactsTable` w/ TTL, `TripsTable` TTL + Leg2 GSI, SMS opt-in/out/complete + inbound stub routes, SNS direct publish IAM policy; live AWS deploy/DLQ test pending)
   - [ ] Add Contacts table (TTL) + any SMS state storage needed.
   - [ ] Add API routes for sms opt-in/out/complete.
   - [ ] Lambda IAM for SNS Publish SMS + DynamoDB contact table.
@@ -176,7 +176,7 @@
   - Notes:
 
 ## Phase 7 — Inbound SMS flexibility (planned, not built now) (P3)
-- [~] **P7.1 Design only (now)** (inbound webhook placeholder endpoint + contract note added; full design pending)
+- [x] **P7.1 Design only (now)** (`docs/adr-inbound-sms.md` + `POST /api/webhooks/sms/inbound` 501 stub)
   - [ ] Define inbound command grammar (`STATUS <tripCode>`, `STOP <tripCode>`, optional `START ...`).
   - [ ] Define idempotency, auth/anti-spoofing (signed trip code/one-time token), webhook adapter interface.
   - [ ] Data model note: add `tripCode`/channel metadata (no phone in URL).
@@ -239,6 +239,7 @@
 
 
 ## Progress log
+- 2026-12-19: Shared phone/masking/expiry helpers (`backend/domain/trip-lifecycle.ts`), fixed leg-2 evaluation bug in `evaluator-handler.ts`, added `STATIC_CATALOG_DIR` fallback loading, wired AWS `TripContactsTable`/SMS routes/direct SNS SMS in `api-handler.ts`, `dispatcher.ts`, and `infra/transferiq-stack.ts`, added `docs/adr-inbound-sms.md`, verified `npm run build` + `npm test` (38 pass) + `npm run simulate` + zero frontend->backend imports. Commits: f8b9a78, c75d7d1, d0a4ee7.
 - 2026-12-19: Added SMS policy-aligned local send path, dev observation endpoint, API integration tests, offline action queue, SNS adapter, leg2 GSI fix. Commits: f19f12c, 61720a5, d984660, 9dacf28, ed7b6bd, 7e55e56, 4faa6fb, 1dcc683, eaba184, f917971, d332746, 0089de6, 42bcb06.
 - 2026-12-19: Implemented local MVP vertical slice.
   - Added server gauge model with time-based leg1->interchange->leg2 handoff (`backend/domain/gauge.ts`) + tests.
