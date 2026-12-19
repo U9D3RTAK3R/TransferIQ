@@ -234,8 +234,9 @@ export async function refreshTripLiveObservations(store: AppStore, trip: TripRec
     fetchLiveObservation(trip.leg1.trainNumber, trip.travelDate).catch(() => null),
     fetchLiveObservation(trip.leg2.trainNumber, trip.travelDate).catch(() => null),
   ]);
-  if (leg1) putObservation(store, leg1);
-  if (leg2) putObservation(store, leg2);
+  // Store only useful observations; absence is treated as unavailable/timetable-only.
+  if (leg1 && leg1.provenance.dataState !== 'unavailable') putObservation(store, leg1);
+  if (leg2 && leg2.provenance.dataState !== 'unavailable') putObservation(store, leg2);
 }
 
 export async function buildTripPack(
