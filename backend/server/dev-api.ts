@@ -5,6 +5,7 @@ import { StaticCatalogLoader } from '../connection-engine/static-catalog-loader.
 import { buildTripPack, completeTrip, createTrip, createTripFromSelection, getTrip, listCorridorTrains, listStations, recordObservation, removeSmsOptIn, updateTripPreferences, upsertSmsOptIn } from './service.ts';
 import { createStore } from './store.ts';
 import { MockSmsSender } from './notifier.ts';
+import { SnsSmsSender } from './sns-notifier.ts';
 import type { Trip } from '../domain/index.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -12,7 +13,7 @@ const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, '../..');
 const catalog = new StaticCatalogLoader(path.join(repoRoot, 'data/static/normalized'));
 const store = createStore();
-const notifier = new MockSmsSender();
+const notifier = process.env.SMS_PROVIDER === 'sns' ? new SnsSmsSender() : new MockSmsSender();
 
 function json(res: http.ServerResponse, status: number, body: unknown) {
   const payload = JSON.stringify(body);
