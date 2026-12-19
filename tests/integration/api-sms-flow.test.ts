@@ -126,3 +126,22 @@ test('sms opt-in returns pack and enables notification state for already-risky t
   assert.match(optIn.data.pack.latestEvaluation.riskLevel, /AT_RISK|MISSED_LIKELY/);
   assert.equal(optIn.data.pack.notificationState.enabled, true);
 });
+
+test('expired trip is cleaned up lazily and pack returns 404', async (t) => {
+  const server = startApiServer(0);
+  t.after(() => server.close());
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  const base = `http://127.0.0.1:${port}`;
+
+  const created = await postJson(base, '/api/trips', {
+    origin: 'NDLS', interchange: 'CNB', destination: 'LKO', travelDate: '2026-12-18',
+    leg1TrainNumber: '12260', leg2TrainNumber: '51813',
+  }, '2026-12-18T05:00:00.000Z');
+  const tripId = created.data.tripId as string;
+  const before = await getJson(base, `/api/trips/${encodeURIComponent(tripId)}/pack`, '2026-12-18T07:00:00.000Z');
+  assert.equal(before.status, 200);
+
+  const afterExpiry = await getJson(base, `/api/trips/${encodeURIComponent(tripId)}/pack`, '2026-12-20T00:00:00.000Z');
+  assert.equal(afterExpiry.status, 404);
+});

@@ -175,14 +175,18 @@ export function getTrip(store: AppStore, tripId: string, nowIso = new Date().toI
   return store.trips.get(tripId) ?? null;
 }
 
-export function completeTrip(store: AppStore, tripId: string, nowIso = new Date().toISOString()): boolean {
+export function completeTrip(store: AppStore, tripId: string, nowIso = new Date().toISOString()): { ok: boolean; deleted: boolean } {
   const trip = store.trips.get(tripId);
-  if (!trip) return false;
+  if (!trip) {
+    // idempotent: already deleted/expired
+    store.contacts.delete(tripId);
+    store.alertDedup.delete(`TRIP#${tripId}#ALERT#CONNECTION`);
+    return { ok: true, deleted: false };
+  }
   store.trips.delete(tripId);
   store.contacts.delete(tripId);
   store.alertDedup.delete(`TRIP#${tripId}#ALERT#CONNECTION`);
-  // keep a tombstone minimal? no - deleted as requested
-  return true;
+  return { ok: true, deleted: true };
 }
 
 export function upsertSmsOptIn(store: AppStore, tripId: string, phoneRaw: string, consent: boolean, nowIso = new Date().toISOString()): { ok: true; maskedPhone: string } | { ok: false; error: string } {

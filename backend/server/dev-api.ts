@@ -124,9 +124,8 @@ export function createApiServer(opts?: { store?: ReturnType<typeof createStore>;
 
     const completeMatch = url.pathname.match(/^\/api\/trips\/([^/]+)\/complete$/);
     if (completeMatch && method === 'POST') {
-      const ok = completeTrip(store, decodeURIComponent(completeMatch[1]), nowIso);
-      if (!ok) return json(res, 404, { error: 'Trip not found' });
-      return json(res, 200, { ok: true, deleted: true });
+      const result = completeTrip(store, decodeURIComponent(completeMatch[1]), nowIso);
+      return json(res, 200, { ok: result.ok, deleted: result.deleted, idempotent: !result.deleted });
     }
 
     const statusMatch = url.pathname === '/api/trains/status';

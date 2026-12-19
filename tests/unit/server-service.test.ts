@@ -87,7 +87,8 @@ test('complete trip deletes trip and contact records', async () => {
   upsertSmsOptIn(store, trip.tripId, '+919876543210', true, '2026-12-18T05:10:00.000Z');
 
   const done = completeTrip(store, trip.tripId, '2026-12-18T14:00:00.000Z');
-  assert.equal(done, true);
+  assert.equal(done.ok, true);
+  assert.equal(done.deleted, true);
   assert.equal(store.trips.has(trip.tripId), false);
   assert.equal(store.contacts.has(trip.tripId), false);
   assert.equal(await buildTripPack(store, catalog, trip.tripId, '2026-12-18T14:01:00.000Z'), null);
