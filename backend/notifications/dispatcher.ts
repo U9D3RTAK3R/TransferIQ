@@ -1,11 +1,12 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 import { PublishCommand, SNSClient } from '@aws-sdk/client-sns';
-import type {
-  AlertDecision,
-  ConnectionEvaluation,
-  FallbackOption,
-  Trip,
+import {
+  maskPhoneNumber,
+  type AlertDecision,
+  type ConnectionEvaluation,
+  type FallbackOption,
+  type Trip,
 } from '../domain/index.ts';
 import { evaluateAlertPolicy, type PreviousAlertRecord } from './policy.ts';
 
@@ -13,15 +14,16 @@ const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sns = new SNSClient({});
 
 export interface NotificationTaskInput {
-  trip: Trip;
+  trip: Trip & { smsAlertsEnabled?: boolean };
   evaluation: ConnectionEvaluation;
   fallbackOptions: FallbackOption[];
 }
 
 export async function dispatchNotificationHandler(
   input: NotificationTaskInput
-): Promise<AlertDecision & { messageId?: string }> {
+): Promise<AlertDecision & { messageId?: string; smsMessageId?: string; smsSent?: boolean }> {
   const dedupTable = process.env.ALERT_DEDUP_TABLE_NAME;
+  const contactsTable = process.env.TRIP_CONTACTS_TABLE_NAME;
   const topicArn = process.env.SNS_ALERTS_TOPIC_ARN;
   const dedupKey = `TRIP#${input.trip.tripId}#ALERT#CONNECTION`;
 
@@ -54,6 +56,47 @@ export async function dispatchNotificationHandler(
   }
 
   let messageId: string | undefined;
+  let smsMessageId: string | undefined;
+  let smsSent = false;
+
+  // Ephemeral per-trip SMS delivery (only when opted in AND active contact exists)
+  if (contactsTable && input.trip.smsAlertsEnabled) {
+    const contactRes = await ddb.send(
+      new GetCommand({
+        TableName: contactsTable,
+        Key: { pk: `TRIP#${input.trip.tripId}` },
+      })
+    );
+    const contact = contactRes.Item as
+      | { phoneE164?: string; status?: string; ttlEpochSeconds?: number }
+      | undefined;
+    const nowEpoch = Math.floor(Date.now() / 1000);
+    const active =
+      contact &&
+      contact.status === 'ACTIVE' &&
+      typeof contact.phoneE164 === 'string' &&
+      (!contact.ttlEpochSeconds || contact.ttlEpochSeconds > nowEpoch);
+
+    if (active && contact?.phoneE164) {
+      const smsBody = `TransferIQ: ${decision.headline}\n${decision.body}`.slice(0, 480);
+      const smsPub = await sns.send(
+        new PublishCommand({
+          PhoneNumber: contact.phoneE164,
+          Message: smsBody,
+          MessageAttributes: {
+            'AWS.SNS.SMS.SMSType': { DataType: 'String', StringValue: 'Transactional' },
+          },
+        })
+      );
+      smsMessageId = smsPub.MessageId;
+      smsSent = true;
+      console.log(
+        `[sms-dispatch] trip=${input.trip.tripId} to=${maskPhoneNumber(contact.phoneE164)} risk=${decision.riskLevel}`
+      );
+    }
+  }
+
+  // Optional topic broadcast (e.g., ops/fanout)
   if (topicArn) {
     const pub = await sns.send(
       new PublishCommand({
@@ -76,7 +119,7 @@ export async function dispatchNotificationHandler(
     messageId = pub.MessageId;
   }
 
-  if (dedupTable) {
+  if (dedupTable && (smsSent || Boolean(messageId))) {
     await ddb.send(
       new PutCommand({
         TableName: dedupTable,
@@ -91,5 +134,5 @@ export async function dispatchNotificationHandler(
     );
   }
 
-  return { ...decision, messageId };
+  return { ...decision, messageId, smsMessageId, smsSent };
 }

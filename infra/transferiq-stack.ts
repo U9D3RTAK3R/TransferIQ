@@ -9,6 +9,7 @@ import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as lambdaEventSources from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as s3 from 'aws-cdk-lib/aws-s3';
@@ -39,12 +40,25 @@ export class TransferIqStack extends cdk.Stack {
       partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'sk', type: dynamodb.AttributeType.STRING },
       billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+      timeToLiveAttribute: 'ttlEpochSeconds',
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
     tripsTable.addGlobalSecondaryIndex({
       indexName: 'TrainDateIndex',
       partitionKey: { name: 'leg1TrainKey', type: dynamodb.AttributeType.STRING },
+    });
+    tripsTable.addGlobalSecondaryIndex({
+      indexName: 'TrainDateIndexLeg2',
+      partitionKey: { name: 'leg2TrainKey', type: dynamodb.AttributeType.STRING },
+    });
+
+    // Separate ephemeral contacts table for trip-scoped SMS opt-in (TTL backstop + hard delete on complete/expiry)
+    const tripContactsTable = new dynamodb.Table(this, 'TripContactsTable', {
+      partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
+      billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+      timeToLiveAttribute: 'ttlEpochSeconds',
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
     const alertDedupTable = new dynamodb.Table(this, 'AlertDeduplicationTable', {
@@ -131,11 +145,21 @@ export class TransferIqStack extends cdk.Stack {
       tracing: lambda.Tracing.ACTIVE,
       environment: {
         ALERT_DEDUP_TABLE_NAME: alertDedupTable.tableName,
+        TRIP_CONTACTS_TABLE_NAME: tripContactsTable.tableName,
         SNS_ALERTS_TOPIC_ARN: alertsTopic.topicArn,
       },
     });
     alertDedupTable.grantReadWriteData(notificationLambda);
+    tripContactsTable.grantReadData(notificationLambda);
     alertsTopic.grantPublish(notificationLambda);
+    // Direct SMS PublishCommand({ PhoneNumber }) requires sns:Publish without a TopicArn resource.
+    // Explicit Deny on topics other than alertsTopic is avoided here since SMS uses direct phone publish.
+    notificationLambda.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['sns:Publish'],
+        resources: ['*'],
+      })
+    );
 
     // 6. Step Functions State Machine (Fallback Search -> Alert Policy & SNS Dispatch)
     const searchFallbacksTask = new tasks.LambdaInvoke(this, 'SearchFallbackTrains', {
@@ -211,6 +235,8 @@ export class TransferIqStack extends cdk.Stack {
       environment: {
         OBSERVATIONS_TABLE_NAME: observationsTable.tableName,
         TRIPS_TABLE_NAME: tripsTable.tableName,
+        TRIP_CONTACTS_TABLE_NAME: tripContactsTable.tableName,
+        ALERT_DEDUP_TABLE_NAME: alertDedupTable.tableName,
         EVENT_BUS_NAME: eventBus.eventBusName,
         TRAIN_FEED_PROVIDER: 'demo',
       },
@@ -218,6 +244,8 @@ export class TransferIqStack extends cdk.Stack {
     observationsTable.grantReadWriteData(apiLambda);
     eventBus.grantPutEventsTo(apiLambda);
     tripsTable.grantReadWriteData(apiLambda);
+    tripContactsTable.grantReadWriteData(apiLambda);
+    alertDedupTable.grantReadWriteData(apiLambda);
 
     const httpApi = new apigwv2.HttpApi(this, 'TransferIqHttpApi', {
       corsPreflight: {
@@ -226,6 +254,7 @@ export class TransferIqStack extends cdk.Stack {
           apigwv2.CorsHttpMethod.GET,
           apigwv2.CorsHttpMethod.POST,
           apigwv2.CorsHttpMethod.PATCH,
+          apigwv2.CorsHttpMethod.DELETE,
           apigwv2.CorsHttpMethod.OPTIONS,
         ],
         allowHeaders: ['Content-Type', 'Authorization'],
@@ -254,6 +283,21 @@ export class TransferIqStack extends cdk.Stack {
     httpApi.addRoutes({
       path: '/trips/{tripId}',
       methods: [apigwv2.HttpMethod.PATCH],
+      integration: apiIntegration,
+    });
+    httpApi.addRoutes({
+      path: '/trips/{tripId}/notifications/sms',
+      methods: [apigwv2.HttpMethod.POST, apigwv2.HttpMethod.DELETE],
+      integration: apiIntegration,
+    });
+    httpApi.addRoutes({
+      path: '/trips/{tripId}/complete',
+      methods: [apigwv2.HttpMethod.POST],
+      integration: apiIntegration,
+    });
+    httpApi.addRoutes({
+      path: '/webhooks/sms/inbound',
+      methods: [apigwv2.HttpMethod.POST],
       integration: apiIntegration,
     });
 
