@@ -1,0 +1,129 @@
+import http from 'node:http';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { StaticCatalogLoader } from '../connection-engine/static-catalog-loader.ts';
+import { buildTripPack, completeTrip, createTrip, createTripFromSelection, getTrip, listCorridorTrains, listStations, removeSmsOptIn, upsertSmsOptIn } from './service.ts';
+import { createStore } from './store.ts';
+import { MockSmsSender } from './notifier.ts';
+import type { Trip } from '../domain/index.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const repoRoot = path.resolve(__dirname, '../..');
+const catalog = new StaticCatalogLoader(path.join(repoRoot, 'data/static/normalized'));
+const store = createStore();
+const notifier = new MockSmsSender();
+
+function json(res: http.ServerResponse, status: number, body: unknown) {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET,POST,PATCH,DELETE,OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+  });
+  res.end(payload);
+}
+
+async function readBody(req: http.IncomingMessage): Promise<any> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  if (chunks.length === 0) return {};
+  const raw = Buffer.concat(chunks).toString('utf8');
+  try { return JSON.parse(raw); } catch { return {}; }
+}
+
+function notFound(res: http.ServerResponse) { json(res, 404, { error: 'Not found' }); }
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+  const method = req.method ?? 'GET';
+  if (method === 'OPTIONS') { json(res, 204, {}); return; }
+
+  try {
+    if (method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true, serverTimeIso: new Date().toISOString() });
+    if (method === 'GET' && url.pathname === '/api/debug/sms-outbox') return json(res, 200, { messages: notifier.listOutbox().map(m => ({ ...m, to: m.to ? m.to.slice(0,3) + '******' + m.to.slice(-2) : null })) });
+    if (method === 'GET' && url.pathname === '/api/stations') return json(res, 200, { stations: listStations(catalog) });
+    if (method === 'GET' && url.pathname === '/api/corridors') {
+      const from = url.searchParams.get('from') ?? '';
+      const to = url.searchParams.get('to') ?? '';
+      return json(res, 200, { trains: listCorridorTrains(catalog, from, to) });
+    }
+
+    if (method === 'POST' && url.pathname === '/api/trips') {
+      const body = await readBody(req) as any;
+      // Selection-based create (server computes trip). Also accepts full Trip for compatibility.
+      if (body?.origin && body?.interchange && body?.destination && body?.leg1TrainNumber && body?.leg2TrainNumber) {
+        const result = createTripFromSelection(store, catalog, {
+          origin: body.origin,
+          interchange: body.interchange,
+          destination: body.destination,
+          travelDate: body.travelDate,
+          leg1TrainNumber: body.leg1TrainNumber,
+          leg2TrainNumber: body.leg2TrainNumber,
+          minTransferMinutes: body.minTransferMinutes,
+          alertThresholdMinutes: body.alertThresholdMinutes,
+        });
+        if (!result.ok) return json(res, 400, { error: result.error });
+        const pack = await buildTripPack(store, catalog, result.trip.tripId, new Date().toISOString(), { refreshLive: true, notifier });
+        return json(res, 201, { tripId: result.trip.tripId, pack });
+      }
+      if (!body?.tripId || !body?.leg1?.trainNumber || !body?.leg2?.trainNumber) return json(res, 400, { error: 'Invalid trip payload' });
+      createTrip(store, body as Trip);
+      const pack = await buildTripPack(store, catalog, body.tripId, new Date().toISOString(), { refreshLive: true, notifier });
+      return json(res, 201, { tripId: body.tripId, pack });
+    }
+
+    const packMatch = url.pathname.match(/^\/api\/trips\/([^/]+)\/pack$/);
+    if (method === 'GET' && packMatch) {
+      const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+      const pack = await buildTripPack(store, catalog, decodeURIComponent(packMatch[1]), new Date().toISOString(), { refreshLive: refresh, notifier });
+      if (!pack) return json(res, 404, { error: 'Trip not found' });
+      return json(res, 200, pack);
+    }
+
+    const smsMatch = url.pathname.match(/^\/api\/trips\/([^/]+)\/notifications\/sms$/);
+    if (smsMatch && method === 'POST') {
+      const body = await readBody(req) as { phoneE164?: string; consent?: boolean };
+      const result = upsertSmsOptIn(store, decodeURIComponent(smsMatch[1]), body.phoneE164 ?? '', Boolean(body.consent));
+      if (!result.ok) return json(res, 400, { error: result.error });
+      return json(res, 200, { ok: true, notificationState: { enabled: true, maskedPhone: result.maskedPhone } });
+    }
+    if (smsMatch && method === 'DELETE') {
+      const ok = removeSmsOptIn(store, decodeURIComponent(smsMatch[1]));
+      if (!ok) return json(res, 404, { error: 'Trip not found' });
+      return json(res, 200, { ok: true, notificationState: { enabled: false, maskedPhone: null } });
+    }
+
+    const completeMatch = url.pathname.match(/^\/api\/trips\/([^/]+)\/complete$/);
+    if (completeMatch && method === 'POST') {
+      const ok = completeTrip(store, decodeURIComponent(completeMatch[1]));
+      if (!ok) return json(res, 404, { error: 'Trip not found' });
+      return json(res, 200, { ok: true, deleted: true });
+    }
+
+    const statusMatch = url.pathname === '/api/trains/status';
+    if (method === 'GET' && statusMatch) {
+      // For local dev, report unavailable unless observation cached; frontend can still show schedule-only.
+      const trainNumber = url.searchParams.get('trainNumber') ?? '';
+      const travelDate = url.searchParams.get('travelDate') ?? '';
+      if (!trainNumber || !travelDate) return json(res, 400, { error: 'Missing trainNumber or travelDate' });
+      const obs = store.observations.get(`${trainNumber}#${travelDate}`);
+      if (obs) return json(res, 200, obs);
+      return json(res, 200, {
+        trainNumber, travelDate, delayMinutes: 0,
+        provenance: { provider: 'local_dev', providerClass: 'demo', observationTime: null, retrievalTime: new Date().toISOString(), dataState: 'unavailable', confidenceScore: 0, note: 'No live feed in local dev server; showing timetable-based status.' }
+      });
+    }
+
+    return notFound(res);
+  } catch (err) {
+    console.error(err);
+    return json(res, 500, { error: err instanceof Error ? err.message : 'Internal error' });
+  }
+});
+
+const port = Number(process.env.PORT ?? 8787);
+server.listen(port, () => {
+  console.log(`[transferiq-api] listening on http://localhost:${port}`);
+});
