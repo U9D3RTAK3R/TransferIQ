@@ -98,15 +98,26 @@ export async function processObservationUpdate(
   );
 
   const evaluations: ConnectionEvaluation[] = [];
+  const nowMs = Date.now();
 
   for (const trip of trips) {
-    const leg2Obs = await fetchLatestOfficialObservation(
-      obsTable,
-      trip.leg2.trainNumber,
-      trip.travelDate
-    );
+    const tripRecord = trip as Trip & { status?: string; expiresAtIso?: string };
+    if (tripRecord.status && tripRecord.status !== 'ACTIVE') continue;
+    if (tripRecord.expiresAtIso && Date.parse(tripRecord.expiresAtIso) <= nowMs) continue;
 
-    const evaluation = evaluateConnection(trip, observation, leg2Obs);
+    let leg1Obs: TrainObservation | null = null;
+    let leg2Obs: TrainObservation | null = null;
+    if (observation.trainNumber === trip.leg1.trainNumber) {
+      leg1Obs = observation;
+      leg2Obs = await fetchLatestOfficialObservation(obsTable, trip.leg2.trainNumber, trip.travelDate);
+    } else if (observation.trainNumber === trip.leg2.trainNumber) {
+      leg1Obs = await fetchLatestOfficialObservation(obsTable, trip.leg1.trainNumber, trip.travelDate);
+      leg2Obs = observation;
+    } else {
+      continue;
+    }
+
+    const evaluation = evaluateConnection(trip, leg1Obs, leg2Obs);
     evaluations.push(evaluation);
 
     await ddb.send(
