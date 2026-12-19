@@ -14,6 +14,7 @@ import NetInfo from '@react-native-community/netinfo';
 import { StatusBar } from 'expo-status-bar';
 import Animated, {
   Easing,
+  useAnimatedScrollHandler,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
@@ -33,10 +34,17 @@ import {
 } from '@/components/BrutalPrimitives';
 import { CelebrationBurst, type CelebrationBurstHandle } from '@/components/CelebrationBurst';
 import { CellLocatorModal } from '@/components/CellLocatorModal';
+import { CellTowerFeedModal } from '@/components/CellTowerFeedModal';
 import { ConnectionAlertsModal } from '@/components/ConnectionAlertsModal';
 import { ConnectionToastStack, type ToastItem } from '@/components/ConnectionToastStack';
 import { DateTimePickerModal } from '@/components/DateTimePickerModal';
+import { DottedBackdrop } from '@/components/DottedBackdrop';
 import { HomeMenuDrawer } from '@/components/HomeMenuDrawer';
+import {
+  InlineDropdownField,
+  type InlineDropdownOption,
+} from '@/components/InlineDropdownField';
+import { LoaderScreen } from '@/components/LoaderScreen';
 import { StationPickerModal, type PickerOption } from '@/components/StationPickerModal';
 import { UnifiedRouteGauge } from '@/components/UnifiedRouteGauge';
 import {
@@ -86,15 +94,15 @@ import {
   loadCachedLiveObservations,
   loadCachedLiveRouteSnapshots,
   loadLastConnectedAt,
-  loadPersistedTheme,
   loadTripAlertState,
   RateLimitError,
   saveAlertHistory,
   saveCachedLiveObservations,
   saveLastConnectedAt,
-  savePersistedTheme,
   saveTripAlertState,
 } from '@/services/live-api-client';
+import { performCellTowerPoll, type CellPollUpdate } from '@/services/cellPolling';
+import { useTheme } from '@/theme/ThemeContext';
 import {
   loadJourneyPackOffline,
   saveJourneyPackOffline,
@@ -326,8 +334,20 @@ export function HomeScreen() {
   const reducedMotion = useReducedMotion();
   const todayDateStr = useMemo(() => getTodayIstDateString(), []);
 
-  const [theme, setTheme] = useState<ThemeMode>('light');
-  const palette = palettes[theme];
+  const { theme, palette, toggleTheme, isHydrated } = useTheme();
+  const [minLoaderElapsed, setMinLoaderElapsed] = useState(false);
+  const [activeView, setActiveView] = useState<'timing' | 'details'>('details');
+  const [cellFeedVisible, setCellFeedVisible] = useState(false);
+  const [cellUpdates, setCellUpdates] = useState<CellPollUpdate[]>([]);
+  const [unreadCellCount, setUnreadCellCount] = useState(0);
+  const [secondsUntilNextScan, setSecondsUntilNextScan] = useState(60);
+  const [isScanningCell, setIsScanningCell] = useState(false);
+  const [cellPositionOverride, setCellPositionOverride] = useState<{
+    stationCode: string;
+    capturedAtIso: string;
+  } | null>(null);
+  const isCellPollingRef = useRef(false);
+  const lastResolvedCellStationRef = useRef<string | null>(null);
 
   const [travelDate, setTravelDate] = useState<string>(todayDateStr);
   const [showDatePicker, setShowDatePicker] = useState(false);
@@ -343,6 +363,9 @@ export function HomeScreen() {
 
   const [activePickerModal, setActivePickerModal] = useState<
     'origin' | 'interchange' | 'destination' | 'leg1' | 'leg2' | null
+  >(null);
+  const [openDropdown, setOpenDropdown] = useState<
+    'origin' | 'interchange' | 'destination' | 'travelDate' | 'leg1' | 'leg2' | null
   >(null);
 
   const liveConfig = useMemo(() => getLiveFeedConfig(), []);
@@ -416,6 +439,32 @@ export function HomeScreen() {
   const shakeRotate = useSharedValue(0);
   const flashOpacity = useSharedValue(0);
 
+  // Reanimated collapsible top navbar on scroll
+  const prevScrollY = useSharedValue(0);
+  const navHidden = useSharedValue(0); // 0 = visible, 1 = collapsed
+
+  const scrollHandler = useAnimatedScrollHandler({
+    onScroll: (event) => {
+      const y = event.contentOffset.y;
+      const dy = y - prevScrollY.value;
+      if (y <= 12) {
+        navHidden.value = withTiming(0, { duration: 180 });
+      } else if (dy > 4 && y > 28) {
+        navHidden.value = withTiming(1, { duration: 180 });
+      } else if (dy < -4) {
+        navHidden.value = withTiming(0, { duration: 180 });
+      }
+      prevScrollY.value = y;
+    },
+  });
+
+  const collapsibleNavStyle = useAnimatedStyle(() => ({
+    opacity: 1 - navHidden.value,
+    maxHeight: (1 - navHidden.value) * 140,
+    transform: [{ translateY: -navHidden.value * 16 }],
+    overflow: 'hidden',
+  }));
+
   const shakeAnimStyle = useAnimatedStyle(() => ({
     transform: [
       { translateX: shakeX.get() },
@@ -427,19 +476,23 @@ export function HomeScreen() {
     opacity: flashOpacity.get(),
   }));
 
+  // Minimum splash/loader display duration
+  useEffect(() => {
+    const timer = setTimeout(() => setMinLoaderElapsed(true), 750);
+    return () => clearTimeout(timer);
+  }, []);
+
   // Hydrate AsyncStorage preferences & cached live state on startup
   useEffect(() => {
     let active = true;
     void Promise.all([
-      loadPersistedTheme(),
       loadLastConnectedAt(),
       loadCachedLiveObservations(),
       loadCachedLiveRouteSnapshots(),
       loadAlertHistory(),
       loadDevModeEnabled(),
-    ]).then(([savedTheme, savedConn, savedObs, savedSnaps, savedAlerts, savedDevMode]) => {
+    ]).then(([savedConn, savedObs, savedSnaps, savedAlerts, savedDevMode]) => {
       if (!active) return;
-      if (savedTheme) setTheme(savedTheme);
       if (savedConn) setLastConnectedAt(savedConn);
       setLiveObservationsByKey(savedObs);
       setLiveSnapshotsByKey(savedSnaps);
@@ -997,6 +1050,31 @@ export function HomeScreen() {
     leg2DepartureTime,
   ]);
 
+  const lastAutoRedirectKeyRef = useRef('');
+
+  // Auto-redirect to Timing view once both trains and route are given
+  useEffect(() => {
+    if (!areAllTrainIdentitiesReady || hasRouteConflict) {
+      lastAutoRedirectKeyRef.current = '';
+      return;
+    }
+    const key = `${origin}|${interchange}|${destination}|${travelDate}|${leg1TrainNo}|${leg2TrainNo}`;
+    if (lastAutoRedirectKeyRef.current !== key) {
+      lastAutoRedirectKeyRef.current = key;
+      setOpenDropdown(null);
+      setActiveView('timing');
+    }
+  }, [
+    areAllTrainIdentitiesReady,
+    hasRouteConflict,
+    origin,
+    interchange,
+    destination,
+    travelDate,
+    leg1TrainNo,
+    leg2TrainNo,
+  ]);
+
   // Live API fetch loop with sequential requests, NetInfo/error handling & silent reconnect polling
   useEffect(() => {
     if (!areAllTrainIdentitiesReady) {
@@ -1320,10 +1398,17 @@ export function HomeScreen() {
     activeEval && hasLiveForTrip && activeEval.riskLevel === 'SAFE' && !isSlightlyUncertain
   );
 
-  // Fire Reanimated dual-side celebration burst once on transition from non-safe to confirmed SAFE
+  const [showSecuredBanner, setShowSecuredBanner] = useState(false);
+
+  // Fire Reanimated dual-side celebration burst once on transition from non-safe to confirmed SAFE, only in Timing view
   useEffect(() => {
-    if (isFetchingLive || isLeg1AfterLeg2 || !activeEval || !hasLiveForTrip) return;
+    if (isFetchingLive || isLeg1AfterLeg2 || !activeEval || !hasLiveForTrip) {
+      setShowSecuredBanner(false);
+      return;
+    }
     if (isConfirmedSafe) {
+      setShowSecuredBanner(true);
+      if (activeView !== 'timing') return;
       if (lastVerdictStateRef.current !== 'safe') {
         celebrationRef.current?.fire();
         if (Platform.OS !== 'web') {
@@ -1332,9 +1417,18 @@ export function HomeScreen() {
       }
       lastVerdictStateRef.current = 'safe';
     } else {
+      setShowSecuredBanner(false);
       lastVerdictStateRef.current = 'non_safe';
     }
-  }, [isFetchingLive, isLeg1AfterLeg2, activeEval, hasLiveForTrip, isConfirmedSafe, liveRefreshTick]);
+  }, [
+    activeView,
+    isFetchingLive,
+    isLeg1AfterLeg2,
+    activeEval,
+    hasLiveForTrip,
+    isConfirmedSafe,
+    liveRefreshTick,
+  ]);
 
   // Incorrect order screen shake + dual 0.5s red background flash inside 1.5s window
   const incorrectOrderKey =
@@ -1869,10 +1963,69 @@ export function HomeScreen() {
   };
 
   const handleToggleTheme = () => {
-    const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
-    void savePersistedTheme(next);
+    toggleTheme();
   };
+
+  const routeStopCodes = useMemo(() => {
+    const codes: string[] = [];
+    if (staticLeg1Schedule?.stops) {
+      for (const s of staticLeg1Schedule.stops) {
+        if (s.stationCode) codes.push(s.stationCode);
+      }
+    }
+    if (staticLeg2Schedule?.stops) {
+      for (const s of staticLeg2Schedule.stops) {
+        if (s.stationCode) codes.push(s.stationCode);
+      }
+    }
+    if (origin) codes.push(origin);
+    if (interchange) codes.push(interchange);
+    if (destination) codes.push(destination);
+    return Array.from(new Set(codes));
+  }, [staticLeg1Schedule, staticLeg2Schedule, origin, interchange, destination]);
+
+  const runCellPoll = async (opts?: { manual?: boolean }) => {
+    if (isCellPollingRef.current) return;
+    isCellPollingRef.current = true;
+    setIsScanningCell(true);
+    try {
+      const update = await performCellTowerPoll({
+        previousStationCode: lastResolvedCellStationRef.current,
+        routeStopCodes,
+      });
+      if (update.resolvedStationCode) {
+        lastResolvedCellStationRef.current = update.resolvedStationCode;
+      }
+      if (update.routePositionUpdated && update.resolvedStationCode) {
+        setCellPositionOverride({
+          stationCode: update.resolvedStationCode,
+          capturedAtIso: update.capturedAtIso,
+        });
+      }
+      setCellUpdates((prev) => [update, ...prev].slice(0, 40));
+      if (!opts?.manual) {
+        setUnreadCellCount((c) => Math.min(99, c + 1));
+      }
+      setSecondsUntilNextScan(60);
+    } finally {
+      isCellPollingRef.current = false;
+      setIsScanningCell(false);
+    }
+  };
+
+  // 1-minute cellular tower tracking loop + 1s countdown
+  useEffect(() => {
+    const pollId = setInterval(() => {
+      void runCellPoll();
+    }, 60_000);
+    const countdownId = setInterval(() => {
+      setSecondsUntilNextScan((sec) => (sec <= 1 ? 60 : sec - 1));
+    }, 1000);
+    return () => {
+      clearInterval(pollId);
+      clearInterval(countdownId);
+    };
+  }, [routeStopCodes]);
 
   const handleCheckFallbackLive = async (trainNumber: string) => {
     if (isNetworkOffline || !hasLiveFeedSource(liveConfig) || checkingFallbackTrain) return;
@@ -2046,9 +2199,27 @@ export function HomeScreen() {
     return found ? `${found.trainNumber} — ${found.trainName}` : code;
   };
 
+  const travelDateOptions = useMemo<InlineDropdownOption[]>(() => {
+    const baseMs = Date.parse(`${todayDateStr}T00:00:00+05:30`);
+    const list: InlineDropdownOption[] = [];
+    for (let d = 0; d < 14; d += 1) {
+      const iso = new Date(baseMs + d * 86_400_000).toISOString().slice(0, 10);
+      list.push({
+        code: iso,
+        title: formatDisplayDate(iso, todayDateStr),
+        subtitle: d === 0 ? 'Today' : d === 1 ? 'Tomorrow' : undefined,
+      });
+    }
+    return list;
+  }, [todayDateStr]);
+
+  const isInitialReady = minLoaderElapsed && !isLoadingCatalog && isHydrated;
+
   return (
     <View style={[styles.screenRoot, { backgroundColor: palette.bg }]}>
       <StatusBar style={theme === 'dark' ? 'light' : 'dark'} />
+      <DottedBackdrop palette={palette} />
+      <LoaderScreen visible={!isInitialReady} palette={palette} />
 
       {/* Red flash background layer during incorrect-order screen shake */}
       <Animated.View
@@ -2067,67 +2238,11 @@ export function HomeScreen() {
         topOffset={Math.max(insets.top, 12)}
       />
 
-      {/* Sticky Header inside Safe Area */}
-      <Animated.View
-        onLayout={(e) => {
-          const h = Math.round(e.nativeEvent.layout.height);
-          if (h > 0 && h !== topbarHeight) setTopbarHeight(h);
-        }}
-        style={[
-          styles.stickyTopbarWrap,
-          {
-            paddingTop: insets.top + spacing.sm,
-            backgroundColor: palette.bg,
-          },
-          shakeAnimStyle,
-        ]}
-      >
-        <BrutalCard palette={palette} shadowSize="md" contentStyle={styles.topbarInner}>
-          <View style={styles.brandGroup}>
-            <View style={styles.brandRow}>
-              <Text style={[styles.brandTitle, { color: palette.ink }]}>TRANSFERIQ</Text>
-              <BrutalBadge
-                palette={palette}
-                label={
-                  isNetworkOffline
-                    ? 'Offline'
-                    : connectionLost
-                      ? 'Connection lost'
-                      : isFetchingLive
-                        ? 'Updating…'
-                        : 'Live'
-                }
-                tone={isNetworkOffline || connectionLost ? 'danger' : 'safe'}
-              />
-            </View>
-            <Text selectable style={[styles.lastConnectedPill, { color: palette.muted }]}>
-              {lastConnectedText}
-            </Text>
-          </View>
-
-          <View style={styles.topbarActions}>
-            <BrutalButton
-              palette={palette}
-              label="Menu"
-              variant="toolbar"
-              size="sm"
-              accessibilityLabel="Open menu"
-              leftIcon={
-                <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
-                  <Line x1={3} y1={6} x2={21} y2={6} stroke={palette.ink} strokeWidth={2.4} />
-                  <Line x1={3} y1={12} x2={21} y2={12} stroke={palette.ink} strokeWidth={2.4} />
-                  <Line x1={3} y1={18} x2={21} y2={18} stroke={palette.ink} strokeWidth={2.4} />
-                </Svg>
-              }
-              onPress={() => setMenuVisible(true)}
-            />
-          </View>
-        </BrutalCard>
-      </Animated.View>
-
-      {/* Main Scrollable Content */}
+      {/* Single Parent ScrollView with Sticky Control Bar at index 1 */}
       <ScrollView
         style={styles.scrollView}
+        stickyHeaderIndices={[1]}
+        nestedScrollEnabled
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[
           styles.scrollContent,
@@ -2146,6 +2261,188 @@ export function HomeScreen() {
           />
         }
       >
+        {/* Child 0: Top TRANSFERIQ Navbar Card (scrolls up naturally) */}
+        <View style={[styles.topNavbarWrap, { paddingTop: insets.top + spacing.sm }]}>
+          <BrutalCard palette={palette} shadowSize="sm" contentStyle={styles.topbarInner}>
+            <View style={styles.brandGroup}>
+              <View style={styles.brandRow}>
+                <Text style={[styles.brandTitle, { color: palette.ink }]}>TRANSFERIQ</Text>
+                <BrutalBadge
+                  palette={palette}
+                  label={
+                    isNetworkOffline
+                      ? '■ OFFLINE'
+                      : connectionLost
+                        ? '■ LOST'
+                        : isFetchingLive
+                          ? '■ SYNCING'
+                          : '■ LIVE'
+                  }
+                  tone={isNetworkOffline || connectionLost ? 'danger' : 'safe'}
+                />
+                <Text selectable style={[styles.lastConnectedPill, { color: palette.muted }]}>
+                  {lastConnectedText}
+                </Text>
+              </View>
+              <Text style={[styles.brandSubtitle, { color: palette.muted }]} numberOfLines={2}>
+                {"Check whether you'll make your train change — and get alerted if you won't."}
+              </Text>
+            </View>
+          </BrutalCard>
+        </View>
+
+        {/* Child 1 (Sticky): Details | Timing | Dark/Light | Bell */}
+        <View
+          style={[
+            styles.stickyControlOuter,
+            {
+              backgroundColor: palette.bg,
+              paddingTop: Math.max(insets.top, spacing.xs),
+              borderBottomColor: palette.border,
+            },
+          ]}
+        >
+          <View
+            style={[
+              styles.stickySubBar,
+              {
+                backgroundColor: palette.surface,
+                borderColor: palette.border,
+                shadowColor: palette.shadow,
+              },
+            ]}
+          >
+            <Pressable
+              accessibilityRole="tab"
+              accessibilityState={{ selected: activeView === 'details' }}
+              accessibilityLabel="Details view: Trip planner, later trains, and alerts"
+              onPress={() => setActiveView('details')}
+              style={[
+                styles.subBarBtn,
+                {
+                  backgroundColor: activeView === 'details' ? palette.amber : palette.surface,
+                  borderRightColor: palette.border,
+                },
+              ]}
+            >
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.subBarBtnText,
+                  { color: activeView === 'details' ? palette.amberInk : palette.ink },
+                ]}
+              >
+                Details
+              </Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="tab"
+              accessibilityState={{ selected: activeView === 'timing' }}
+              accessibilityLabel="Timing view: Slack time and route tracker"
+              onPress={() => setActiveView('timing')}
+              style={[
+                styles.subBarBtn,
+                {
+                  backgroundColor: activeView === 'timing' ? palette.amber : palette.surface,
+                  borderRightColor: palette.border,
+                },
+              ]}
+            >
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.subBarBtnText,
+                  { color: activeView === 'timing' ? palette.amberInk : palette.ink },
+                ]}
+              >
+                Timing
+              </Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Switch to ${theme === 'dark' ? 'Light' : 'Dark'} theme`}
+              onPress={toggleTheme}
+              style={[
+                styles.subBarBtn,
+                {
+                  backgroundColor: palette.surfaceTint,
+                  borderRightColor: palette.border,
+                },
+              ]}
+            >
+              <View style={styles.themeBtnInner}>
+                {theme === 'dark' ? (
+                  <Svg width={15} height={15} viewBox="0 0 24 24" fill="none">
+                    <Circle cx={12} cy={12} r={4.5} stroke={palette.ink} strokeWidth={2.2} />
+                    <Line x1={12} y1={2} x2={12} y2={4.5} stroke={palette.ink} strokeWidth={2.2} />
+                    <Line x1={12} y1={19.5} x2={12} y2={22} stroke={palette.ink} strokeWidth={2.2} />
+                    <Line x1={2} y1={12} x2={4.5} y2={12} stroke={palette.ink} strokeWidth={2.2} />
+                    <Line x1={19.5} y1={12} x2={22} y2={12} stroke={palette.ink} strokeWidth={2.2} />
+                    <Line x1={4.9} y1={4.9} x2={6.7} y2={6.7} stroke={palette.ink} strokeWidth={2.2} />
+                    <Line x1={17.3} y1={17.3} x2={19.1} y2={19.1} stroke={palette.ink} strokeWidth={2.2} />
+                    <Line x1={17.3} y1={6.7} x2={19.1} y2={4.9} stroke={palette.ink} strokeWidth={2.2} />
+                    <Line x1={4.9} y1={19.1} x2={6.7} y2={17.3} stroke={palette.ink} strokeWidth={2.2} />
+                  </Svg>
+                ) : (
+                  <Svg width={15} height={15} viewBox="0 0 24 24" fill="none">
+                    <Path
+                      d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"
+                      stroke={palette.ink}
+                      strokeWidth={2.2}
+                    />
+                  </Svg>
+                )}
+                <Text numberOfLines={1} style={[styles.subBarBtnText, { color: palette.ink }]}>
+                  {theme === 'dark' ? 'Light' : 'Dark'}
+                </Text>
+              </View>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Cell tower notifications, ${unreadCellCount} unread`}
+              onPress={() => {
+                setUnreadCellCount(0);
+                setCellFeedVisible(true);
+              }}
+              style={[
+                styles.subBarBellBtn,
+                {
+                  backgroundColor: cellFeedVisible ? palette.amber : palette.surfaceTint,
+                },
+              ]}
+            >
+              <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
+                <Path
+                  d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"
+                  stroke={cellFeedVisible ? '#111111' : palette.ink}
+                  strokeWidth={2.2}
+                />
+                <Path
+                  d="M13.73 21a2 2 0 0 1-3.46 0"
+                  stroke={cellFeedVisible ? '#111111' : palette.ink}
+                  strokeWidth={2.2}
+                />
+              </Svg>
+              {unreadCellCount > 0 && (
+                <View
+                  style={[
+                    styles.bellBadge,
+                    { backgroundColor: palette.crimson, borderColor: palette.border },
+                  ]}
+                >
+                  <Text style={styles.bellBadgeText}>
+                    {unreadCellCount > 9 ? '9+' : String(unreadCellCount)}
+                  </Text>
+                </View>
+              )}
+            </Pressable>
+          </View>
+        </View>
+
+        {/* Child 2: Main Content Column */}
         <Animated.View style={[styles.mainColumn, shakeAnimStyle]}>
           {Boolean(catalogError) && (
             <View
@@ -2161,8 +2458,10 @@ export function HomeScreen() {
             </View>
           )}
 
-          {/* Plan Your Trip Card */}
-          <BrutalCard palette={palette}>
+          {activeView === 'details' && (
+            <>
+              {/* Plan Your Trip Card */}
+              <BrutalCard palette={palette}>
             <View
               style={[
                 styles.cardHeaderStrip,
@@ -2231,73 +2530,96 @@ export function HomeScreen() {
                 1. ROUTE &amp; DATE
               </Text>
 
-              <PickerField
+              <InlineDropdownField
                 label="Start station"
                 valueText={getStationDisplay(origin)}
                 placeholder="Choose start station (e.g. NDLS)"
+                options={stationPickerOptions}
+                selectedCode={origin}
+                isOpen={openDropdown === 'origin'}
+                searchable
+                searchPlaceholder="Type code or city (e.g. NDLS, Delhi)…"
+                emptyMessage="No stations loaded."
                 invalid={Boolean(
                   (origin && interchange && origin === interchange) ||
                     (origin && destination && origin === destination)
                 )}
                 palette={palette}
                 accessibilityLabel="Select start station"
-                onPress={() => setActivePickerModal('origin')}
+                onToggle={() =>
+                  setOpenDropdown((curr) => (curr === 'origin' ? null : 'origin'))
+                }
+                onSelect={setOrigin}
+                onClose={() => setOpenDropdown(null)}
               />
 
-              <PickerField
+              <InlineDropdownField
                 label="Change station"
                 valueText={getStationDisplay(interchange)}
                 placeholder="Choose change station (e.g. CNB)"
+                options={stationPickerOptions}
+                selectedCode={interchange}
+                isOpen={openDropdown === 'interchange'}
+                searchable
+                searchPlaceholder="Type code or city (e.g. CNB, Kanpur)…"
+                emptyMessage="No stations loaded."
                 invalid={Boolean(
                   (origin && interchange && origin === interchange) ||
                     (interchange && destination && interchange === destination)
                 )}
                 palette={palette}
                 accessibilityLabel="Select change station"
-                onPress={() => setActivePickerModal('interchange')}
+                onToggle={() =>
+                  setOpenDropdown((curr) => (curr === 'interchange' ? null : 'interchange'))
+                }
+                onSelect={setInterchange}
+                onClose={() => setOpenDropdown(null)}
               />
 
-              <PickerField
+              <InlineDropdownField
                 label="Destination station"
                 valueText={getStationDisplay(destination)}
                 placeholder="Choose destination (e.g. LKO)"
+                options={stationPickerOptions}
+                selectedCode={destination}
+                isOpen={openDropdown === 'destination'}
+                searchable
+                searchPlaceholder="Type code or city (e.g. LKO, Lucknow)…"
+                emptyMessage="No stations loaded."
                 invalid={Boolean(
                   (interchange && destination && interchange === destination) ||
                     (origin && destination && origin === destination)
                 )}
                 palette={palette}
                 accessibilityLabel="Select destination station"
-                onPress={() => setActivePickerModal('destination')}
+                onToggle={() =>
+                  setOpenDropdown((curr) => (curr === 'destination' ? null : 'destination'))
+                }
+                onSelect={setDestination}
+                onClose={() => setOpenDropdown(null)}
               />
 
-              <PickerField
+              <InlineDropdownField
                 label="Travel date"
                 valueText={formatDisplayDate(travelDate, todayDateStr)}
                 placeholder="Select travel date"
+                options={travelDateOptions}
+                selectedCode={travelDate}
+                isOpen={openDropdown === 'travelDate'}
                 palette={palette}
                 accessibilityLabel="Select travel date"
-                onPress={() => setShowDatePicker(true)}
-              />
-
-              <DateTimePickerModal
-                visible={showDatePicker}
-                mode="date"
-                value={travelDate}
-                todayDateStr={todayDateStr}
-                palette={palette}
-                title="Choose travel date"
-                onSelectDate={(next) => {
-                  setTravelDate(next);
-                  setShowDatePicker(false);
-                }}
-                onClose={() => setShowDatePicker(false)}
+                onToggle={() =>
+                  setOpenDropdown((curr) => (curr === 'travelDate' ? null : 'travelDate'))
+                }
+                onSelect={setTravelDate}
+                onClose={() => setOpenDropdown(null)}
               />
 
               <Text style={[styles.groupLegend, { color: palette.muted, borderBottomColor: palette.border }]}>
                 2. TRAINS &amp; TIMES
               </Text>
 
-              <PickerField
+              <InlineDropdownField
                 label="First train number"
                 valueText={getTrainDisplay(leg1TrainNo)}
                 placeholder={
@@ -2305,13 +2627,31 @@ export function HomeScreen() {
                     ? 'Loading forward trains…'
                     : 'Choose first train (e.g. 12004)'
                 }
+                options={leg1PickerOptions}
+                selectedCode={leg1TrainNo}
+                isOpen={openDropdown === 'leg1'}
+                searchable
+                searchPlaceholder="Type train no. or name (e.g. 12004)…"
+                emptyMessage={
+                  isLoadingLeg1Corridor
+                    ? 'Loading forward trains…'
+                    : origin && interchange && origin !== interchange
+                      ? `No direct forward trains from ${origin} to ${interchange}.`
+                      : origin
+                        ? `No trains found departing ${origin}.`
+                        : 'No trains available.'
+                }
                 invalid={Boolean(leg1TrainNo && leg2TrainNo && leg1TrainNo === leg2TrainNo)}
                 palette={palette}
                 accessibilityLabel="Select first train number"
-                onPress={() => setActivePickerModal('leg1')}
+                onToggle={() =>
+                  setOpenDropdown((curr) => (curr === 'leg1' ? null : 'leg1'))
+                }
+                onSelect={setLeg1TrainNo}
+                onClose={() => setOpenDropdown(null)}
               />
 
-              <PickerField
+              <InlineDropdownField
                 label="Second train number"
                 valueText={getTrainDisplay(leg2TrainNo)}
                 placeholder={
@@ -2319,10 +2659,28 @@ export function HomeScreen() {
                     ? 'Loading forward trains…'
                     : 'Choose second train (e.g. 12420)'
                 }
+                options={leg2PickerOptions}
+                selectedCode={leg2TrainNo}
+                isOpen={openDropdown === 'leg2'}
+                searchable
+                searchPlaceholder="Type train no. or name (e.g. 12420)…"
+                emptyMessage={
+                  isLoadingLeg2Corridor
+                    ? 'Loading forward trains…'
+                    : interchange && destination && interchange !== destination
+                      ? `No direct forward trains from ${interchange} to ${destination}.`
+                      : interchange
+                        ? `No trains found departing ${interchange}.`
+                        : 'No trains available.'
+                }
                 invalid={Boolean(leg1TrainNo && leg2TrainNo && leg1TrainNo === leg2TrainNo)}
                 palette={palette}
                 accessibilityLabel="Select second train number"
-                onPress={() => setActivePickerModal('leg2')}
+                onToggle={() =>
+                  setOpenDropdown((curr) => (curr === 'leg2' ? null : 'leg2'))
+                }
+                onSelect={setLeg2TrainNo}
+                onClose={() => setOpenDropdown(null)}
               />
 
               <View style={styles.timesRow}>
@@ -2375,9 +2733,13 @@ export function HomeScreen() {
               />
             </View>
           </BrutalCard>
+            </>
+          )}
 
-          {/* Hero Verdict Boarding Pass */}
-          <BrutalCard palette={palette}>
+          {activeView === 'timing' && (
+            <>
+              {/* Hero Verdict Boarding Pass */}
+              <BrutalCard palette={palette}>
             <View
               style={[
                 styles.cardHeaderStrip,
@@ -2538,6 +2900,19 @@ export function HomeScreen() {
                 <SkeletonCard palette={palette} />
               ) : (
                 <View style={styles.heroStack}>
+                  {showSecuredBanner && (
+                    <View
+                      style={[
+                        styles.securedBanner,
+                        { backgroundColor: palette.emerald, borderColor: palette.border },
+                      ]}
+                    >
+                      <Text style={styles.securedBannerText}>
+                        ✓ CONNECTION SECURED · COMFORTABLE TRANSFER SLACK
+                      </Text>
+                    </View>
+                  )}
+
                   {/* Oversized Slack Block */}
                   <View
                     style={[
@@ -2689,6 +3064,7 @@ export function HomeScreen() {
                     leg2Snapshot={liveLeg2Snapshot}
                     nowMs={nowTickMs}
                     palette={palette}
+                    cellPositionOverride={cellPositionOverride}
                   />
 
                   {hasLiveForTrip && (
@@ -2727,9 +3103,13 @@ export function HomeScreen() {
               )}
             </View>
           </BrutalCard>
+            </>
+          )}
 
-          {/* Fallback Services Card */}
-          <BrutalCard palette={palette}>
+          {activeView === 'details' && (
+            <>
+              {/* Fallback Services Card */}
+              <BrutalCard palette={palette}>
             <View
               style={[
                 styles.cardHeaderStrip,
@@ -2796,7 +3176,12 @@ export function HomeScreen() {
                   </Text>
                 </View>
               ) : (
-                <View style={styles.fallbackList}>
+                <ScrollView
+                  nestedScrollEnabled
+                  showsVerticalScrollIndicator
+                  style={styles.fallbackScrollList}
+                  contentContainerStyle={styles.fallbackList}
+                >
                   {fallbackOptions.map((fb) => (
                     <View
                       key={fb.trainNumber}
@@ -2849,7 +3234,11 @@ export function HomeScreen() {
                             variant={isConnectionThreatened ? 'primary' : 'secondary'}
                             size="sm"
                             accessibilityLabel={`Use train ${fb.trainNumber} as Leg 2`}
-                            onPress={() => setLeg2TrainNo(fb.trainNumber)}
+                            onPress={() => {
+                              setLeg2TrainNo(fb.trainNumber);
+                              setOpenDropdown(null);
+                              setActiveView('timing');
+                            }}
                           />
                         )}
                         {!isNetworkOffline &&
@@ -2868,7 +3257,7 @@ export function HomeScreen() {
                       </View>
                     </View>
                   ))}
-                </View>
+                </ScrollView>
               )}
             </View>
           </BrutalCard>
@@ -2923,6 +3312,8 @@ export function HomeScreen() {
               </View>
             </View>
           </BrutalCard>
+            </>
+          )}
         </Animated.View>
       </ScrollView>
 
@@ -3089,6 +3480,17 @@ export function HomeScreen() {
         }}
         onClose={() => setActiveTopbarPanel(null)}
       />
+
+      <CellTowerFeedModal
+        visible={cellFeedVisible}
+        palette={palette}
+        updates={cellUpdates}
+        secondsUntilNextScan={secondsUntilNextScan}
+        isScanning={isScanningCell}
+        onScanNow={() => void runCellPoll({ manual: true })}
+        onOpenNativeDevPanel={() => setActiveTopbarPanel('cell')}
+        onClose={() => setCellFeedVisible(false)}
+      />
     </View>
   );
 }
@@ -3104,6 +3506,25 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     zIndex: 0,
+  },
+  topNavbarWrap: {
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.xs,
+  },
+  stickyControlOuter: {
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.sm,
+    borderBottomWidth: borderWidths.control,
+    zIndex: 50,
+    elevation: 8,
+  },
+  themeBtnInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  fallbackScrollList: {
+    maxHeight: 316,
   },
   stickyTopbarWrap: {
     paddingHorizontal: spacing.md,
@@ -3131,6 +3552,68 @@ const styles = StyleSheet.create({
     ...typography.mono,
     fontSize: 11,
   },
+  brandSubtitle: {
+    ...typography.caption,
+    fontSize: 11,
+  },
+  stickySubBar: {
+    marginTop: spacing.xs,
+    flexDirection: 'row',
+    borderWidth: borderWidths.control,
+    borderRadius: radius.sm,
+    overflow: 'hidden',
+    shadowOffset: { width: shadowOffsets.xs, height: shadowOffsets.xs },
+    shadowOpacity: 1,
+    shadowRadius: 0,
+  },
+  subBarBtn: {
+    flex: 1,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRightWidth: borderWidths.thin,
+    paddingHorizontal: spacing.xs,
+  },
+  subBarBtnText: {
+    ...typography.label,
+    fontSize: 12,
+  },
+  subBarBellBtn: {
+    width: 52,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  bellBadge: {
+    position: 'absolute',
+    top: 4,
+    right: 6,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 999,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+  },
+  bellBadgeText: {
+    fontFamily: fonts.monoBold,
+    fontSize: 9,
+    color: '#ffffff',
+  },
+  securedBanner: {
+    borderWidth: borderWidths.control,
+    borderRadius: radius.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+  },
+  securedBannerText: {
+    ...typography.monoBold,
+    fontSize: 11,
+    color: '#111111',
+    letterSpacing: 0.4,
+  },
   topbarActions: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -3142,10 +3625,11 @@ const styles = StyleSheet.create({
     zIndex: 1,
   },
   scrollContent: {
-    paddingHorizontal: spacing.md,
-    paddingTop: spacing.sm,
+    paddingTop: 0,
   },
   mainColumn: {
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.sm,
     gap: spacing.lg,
   },
   errorBanner: {

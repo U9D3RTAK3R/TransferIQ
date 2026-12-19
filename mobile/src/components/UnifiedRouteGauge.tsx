@@ -52,10 +52,15 @@ interface UnifiedRouteGaugeProps {
   leg2Snapshot: LiveTrainRouteSnapshot | null;
   nowMs: number;
   palette: NeoBrutalPalette;
+  cellPositionOverride?: {
+    stationCode: string;
+    capturedAtIso: string;
+  } | null;
 }
 
-const TRACK_SIDE_PAD = 62;
-const STOP_STEP_PX = 128;
+const TRACK_SIDE_PAD = 74;
+const STOP_STEP_PX = 152;
+const LABEL_CARD_WIDTH = 124;
 
 function getSegmentFillColor(status: SegmentStatus, palette: NeoBrutalPalette): string {
   if (status === 'on_time') return palette.emerald;
@@ -85,6 +90,7 @@ export function UnifiedRouteGauge({
   leg2Snapshot,
   nowMs,
   palette,
+  cellPositionOverride = null,
 }: UnifiedRouteGaugeProps) {
   const insets = useSafeAreaInsets();
   const reducedMotion = useReducedMotion();
@@ -92,6 +98,7 @@ export function UnifiedRouteGauge({
   const [viewportWidth, setViewportWidth] = useState(320);
   const [showAllStops, setShowAllStops] = useState(false);
   const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
+  const [activeLeg, setActiveLeg] = useState<'leg1' | 'leg2'>('leg1');
 
   const model = useMemo(
     () =>
@@ -123,14 +130,61 @@ export function UnifiedRouteGauge({
     ]
   );
 
-  const stopCount = model.visibleStops.length;
+  const interchangeAllIdx = model.visibleStops.findIndex((s) => s.leg === 'interchange');
+  const displayedStops = useMemo(() => {
+    if (interchangeAllIdx === -1) return model.visibleStops;
+    return activeLeg === 'leg1'
+      ? model.visibleStops.slice(0, interchangeAllIdx + 1)
+      : model.visibleStops.slice(interchangeAllIdx);
+  }, [model.visibleStops, interchangeAllIdx, activeLeg]);
+
+  const displayedSegments = useMemo(() => {
+    if (interchangeAllIdx === -1) return model.segments;
+    return activeLeg === 'leg1'
+      ? model.segments.slice(0, interchangeAllIdx)
+      : model.segments.slice(interchangeAllIdx);
+  }, [model.segments, interchangeAllIdx, activeLeg]);
+
+  const stopCount = displayedStops.length;
   const contentWidth = Math.max(
     viewportWidth,
-    stopCount > 3 ? (stopCount - 1) * STOP_STEP_PX + TRACK_SIDE_PAD * 2 : viewportWidth
+    stopCount > 1 ? (stopCount - 1) * STOP_STEP_PX + TRACK_SIDE_PAD * 2 : viewportWidth
   );
   const lineWidth = Math.max(80, contentWidth - TRACK_SIDE_PAD * 2);
 
-  const trainTargetX = TRACK_SIDE_PAD + (model.trainPercent / 100) * lineWidth;
+  const cellMatchedIdx = useMemo(() => {
+    if (!cellPositionOverride?.stationCode) return -1;
+    const target = cellPositionOverride.stationCode.toUpperCase();
+    return displayedStops.findIndex((s) => s.stationCode.toUpperCase() === target);
+  }, [cellPositionOverride, displayedStops]);
+
+  const effectiveTrainPercent = useMemo(() => {
+    if (cellMatchedIdx !== -1 && stopCount > 1) {
+      return (cellMatchedIdx / (stopCount - 1)) * 100;
+    }
+    if (interchangeAllIdx === -1 || model.visibleStops.length <= 1) return model.trainPercent;
+    const interchangePct = (interchangeAllIdx / (model.visibleStops.length - 1)) * 100;
+    if (activeLeg === 'leg1') {
+      if (model.trainPercent >= interchangePct) return 100;
+      return interchangePct > 0 ? (model.trainPercent / interchangePct) * 100 : 0;
+    }
+    if (model.trainPercent <= interchangePct) return 0;
+    const rem = 100 - interchangePct;
+    return rem > 0 ? ((model.trainPercent - interchangePct) / rem) * 100 : 100;
+  }, [cellMatchedIdx, stopCount, interchangeAllIdx, model.visibleStops.length, model.trainPercent, activeLeg]);
+
+  const effectivePositionLabel = useMemo(() => {
+    if (cellMatchedIdx !== -1) {
+      const stop = displayedStops[cellMatchedIdx];
+      const nextStop = displayedStops[cellMatchedIdx + 1];
+      return nextStop
+        ? `At ${stop.stationCode} → ${nextStop.stationCode} (Cell)`
+        : `At ${stop.stationCode} (Cell)`;
+    }
+    return model.positionLabel;
+  }, [cellMatchedIdx, displayedStops, model.positionLabel]);
+
+  const trainTargetX = TRACK_SIDE_PAD + (effectiveTrainPercent / 100) * lineWidth;
   const trainX = useSharedValue(trainTargetX);
 
   useEffect(() => {
@@ -161,15 +215,15 @@ export function UnifiedRouteGauge({
 
   const selectedStop: RouteStopPoint | null = useMemo(() => {
     if (!selectedStopId) return null;
-    return model.visibleStops.find((s) => s.id === selectedStopId) ?? null;
-  }, [model.visibleStops, selectedStopId]);
+    return displayedStops.find((s) => s.id === selectedStopId) ?? null;
+  }, [displayedStops, selectedStopId]);
 
   const selectedSegment = useMemo(() => {
     if (!selectedStop) return null;
-    return model.segments.find((seg) => seg.toStop.id === selectedStop.id) ?? null;
-  }, [model.segments, selectedStop]);
+    return displayedSegments.find((seg) => seg.toStop.id === selectedStop.id) ?? null;
+  }, [displayedSegments, selectedStop]);
 
-  const interchangeIndex = model.visibleStops.findIndex((s) => s.leg === 'interchange');
+  const interchangeIndex = displayedStops.findIndex((s) => s.leg === 'interchange');
 
   return (
     <View
@@ -197,8 +251,8 @@ export function UnifiedRouteGauge({
         <View style={styles.headerActions}>
           <BrutalBadge
             palette={palette}
-            label={model.positionLabel}
-            tone={model.positionConfirmed ? 'info' : 'neutral'}
+            label={effectivePositionLabel}
+            tone={model.positionConfirmed || cellMatchedIdx !== -1 ? 'info' : 'neutral'}
             mono
           />
           {model.hasKeyStopReduction && (
@@ -216,6 +270,60 @@ export function UnifiedRouteGauge({
             />
           )}
         </View>
+      </View>
+
+      {/* Leg 1 / Leg 2 Segmented Toggle */}
+      <View
+        style={[
+          styles.legToggleRow,
+          { borderColor: palette.border, backgroundColor: palette.surfaceTint },
+        ]}
+      >
+        <Pressable
+          accessibilityRole="tab"
+          accessibilityState={{ selected: activeLeg === 'leg1' }}
+          onPress={() => setActiveLeg('leg1')}
+          style={[
+            styles.legTabBtn,
+            {
+              backgroundColor: activeLeg === 'leg1' ? palette.amber : 'transparent',
+              borderRightWidth: borderWidths.thin,
+              borderRightColor: palette.border,
+            },
+          ]}
+        >
+          <Text
+            numberOfLines={1}
+            style={[
+              styles.legTabText,
+              { color: activeLeg === 'leg1' ? palette.amberInk : palette.ink },
+            ]}
+          >
+            {`Leg 1 · ${trip.origin} → ${trip.interchange}`}
+          </Text>
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="tab"
+          accessibilityState={{ selected: activeLeg === 'leg2' }}
+          onPress={() => setActiveLeg('leg2')}
+          style={[
+            styles.legTabBtn,
+            {
+              backgroundColor: activeLeg === 'leg2' ? palette.amber : 'transparent',
+            },
+          ]}
+        >
+          <Text
+            numberOfLines={1}
+            style={[
+              styles.legTabText,
+              { color: activeLeg === 'leg2' ? palette.amberInk : palette.ink },
+            ]}
+          >
+            {`Leg 2 · ${trip.interchange} → ${trip.destination}`}
+          </Text>
+        </Pressable>
       </View>
 
       {/* Legend */}
@@ -287,217 +395,241 @@ export function UnifiedRouteGauge({
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={[styles.trackScrollContent, { width: contentWidth }]}
-          accessibilityLabel={`Route stoppage bar from ${trip.origin} through ${trip.interchange} to ${trip.destination}. ${model.positionLabel}.`}
+          accessibilityLabel={`Route stoppage bar from ${trip.origin} through ${trip.interchange} to ${trip.destination}. ${effectivePositionLabel}.`}
         >
-          {/* Top Alternating Labels (even indices) */}
-          <View style={styles.labelsBand}>
-            {model.visibleStops.map((stop, idx) => {
-              if (idx % 2 !== 0) return null;
-              const centerX =
-                stopCount > 1 ? TRACK_SIDE_PAD + (idx / (stopCount - 1)) * lineWidth : TRACK_SIDE_PAD;
-              const isSelected = selectedStop?.id === stop.id;
-              return (
-                <Pressable
-                  key={`top-${stop.id}`}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${stop.stationCode} ${stop.stationName}, ${stop.dotStatus.label}. Tap for details.`}
-                  hitSlop={6}
-                  onPress={() => setSelectedStopId((curr) => (curr === stop.id ? null : stop.id))}
-                  style={[
-                    styles.stopLabelCard,
-                    {
-                      left: centerX - 58,
-                      backgroundColor: isSelected ? palette.amber : palette.surface,
-                      borderColor: palette.border,
-                    },
-                  ]}
-                >
-                  <Text
-                    numberOfLines={1}
-                    style={[
-                      styles.stopLabelCode,
-                      { color: isSelected ? '#111111' : palette.ink },
-                    ]}
-                  >
-                    {stop.stationCode}
-                    {stop.leg === 'interchange' ? ' ⇄' : ''}
-                  </Text>
-                  <Text
-                    numberOfLines={1}
-                    style={[
-                      styles.stopLabelName,
-                      { color: isSelected ? '#111111' : palette.muted },
-                    ]}
-                  >
-                    {stop.stationName}
-                  </Text>
-                  <Text
-                    numberOfLines={1}
-                    style={[
-                      styles.stopLabelTime,
-                      { color: isSelected ? '#111111' : palette.muted },
-                    ]}
-                  >
-                    {getStopSummaryText(stop) || '—'}
-                    {stop.haltMinutes ? ` · ${stop.haltMinutes}m` : ''}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-
-          {/* Track Stage */}
-          <View style={styles.trackStage}>
-            {/* Bordered Segment Track */}
-            <View
-              style={[
-                styles.trackBar,
-                {
-                  left: TRACK_SIDE_PAD,
-                  width: lineWidth,
-                  borderColor: palette.border,
-                  backgroundColor: palette.surfaceMuted,
-                },
-              ]}
-            >
-              {model.segments.map((seg, segIdx) => {
-                const segColor = getSegmentFillColor(seg.colorInfo.status, palette);
+          {/* Fixed 200px 3-Zone Canvas: Top Labels (8..84) | Middle Track (88..112) | Bottom Labels (116..192) */}
+          <View style={[styles.trackCanvas, { width: contentWidth }]} pointerEvents="box-none">
+            {/* 1. Top Label Zone (even-indexed stations only) */}
+            <View style={styles.topLabelZone} pointerEvents="box-none">
+              {displayedStops.map((stop, idx) => {
+                if (idx % 2 !== 0) return null;
+                const centerX =
+                  stopCount > 1 ? TRACK_SIDE_PAD + (idx / (stopCount - 1)) * lineWidth : TRACK_SIDE_PAD;
+                const isSelected = selectedStop?.id === stop.id;
                 return (
                   <View
-                    key={seg.id}
-                    style={[
-                      styles.segmentBlock,
-                      {
-                        backgroundColor: segColor,
-                        opacity: seg.isUpcoming ? 0.78 : 1,
-                        borderRightWidth: segIdx < model.segments.length - 1 ? 1.5 : 0,
-                        borderRightColor: palette.border,
-                      },
-                      seg.colorInfo.status === 'no_data' && styles.segmentNoData,
-                    ]}
-                  />
+                    key={`top-${stop.id}`}
+                    pointerEvents="box-none"
+                    style={[styles.topLabelSlot, { left: centerX - LABEL_CARD_WIDTH / 2 }]}
+                  >
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`${stop.stationCode} ${stop.stationName}, ${stop.dotStatus.label}. Tap for details.`}
+                      hitSlop={6}
+                      onPress={() => setSelectedStopId((curr) => (curr === stop.id ? null : stop.id))}
+                      style={[
+                        styles.stopLabelCard,
+                        {
+                          backgroundColor: isSelected ? palette.amber : palette.surface,
+                          borderColor: palette.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          styles.stopLabelCode,
+                          { color: isSelected ? '#111111' : palette.ink },
+                        ]}
+                      >
+                        {stop.stationCode}
+                        {stop.leg === 'interchange' ? ' ⇄' : ''}
+                      </Text>
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          styles.stopLabelName,
+                          { color: isSelected ? '#111111' : palette.muted },
+                        ]}
+                      >
+                        {stop.stationName}
+                      </Text>
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          styles.stopLabelTime,
+                          { color: isSelected ? '#111111' : palette.muted },
+                        ]}
+                      >
+                        {getStopSummaryText(stop) || '—'}
+                        {stop.haltMinutes ? ` · ${stop.haltMinutes}m` : ''}
+                      </Text>
+                    </Pressable>
+                    <View
+                      pointerEvents="none"
+                      style={[styles.connectorTick, { backgroundColor: palette.border }]}
+                    />
+                  </View>
                 );
               })}
             </View>
 
-            {/* Interchange Pin */}
-            {interchangeIndex !== -1 && stopCount > 1 && (
+            {/* 2. Middle Track Zone (strictly reserved for track, dots, train marker) */}
+            <View style={styles.middleTrackZone} pointerEvents="box-none">
               <View
-                pointerEvents="none"
                 style={[
-                  styles.interchangePin,
+                  styles.trackBar,
                   {
-                    left:
-                      TRACK_SIDE_PAD + (interchangeIndex / (stopCount - 1)) * lineWidth - 1.5,
-                    backgroundColor: palette.ink,
+                    left: TRACK_SIDE_PAD,
+                    width: lineWidth,
+                    borderColor: palette.border,
+                    backgroundColor: palette.surfaceMuted,
                   },
                 ]}
-              />
-            )}
+              >
+                {displayedSegments.map((seg, segIdx) => {
+                  const segColor = getSegmentFillColor(seg.colorInfo.status, palette);
+                  return (
+                    <View
+                      key={seg.id}
+                      style={[
+                        styles.segmentBlock,
+                        {
+                          backgroundColor: segColor,
+                          opacity: seg.isUpcoming ? 0.78 : 1,
+                          borderRightWidth: segIdx < displayedSegments.length - 1 ? 1.5 : 0,
+                          borderRightColor: palette.border,
+                        },
+                        seg.colorInfo.status === 'no_data' && styles.segmentNoData,
+                      ]}
+                    >
+                      {seg.colorInfo.status === 'no_data' && (
+                        <View style={styles.stripeRow} pointerEvents="none">
+                          <View style={styles.stripeBar} />
+                          <View style={styles.stripeBar} />
+                          <View style={styles.stripeBar} />
+                          <View style={styles.stripeBar} />
+                        </View>
+                      )}
+                    </View>
+                  );
+                })}
+              </View>
 
-            {/* Station Dots */}
-            {model.visibleStops.map((stop, idx) => {
-              const centerX =
-                stopCount > 1 ? TRACK_SIDE_PAD + (idx / (stopCount - 1)) * lineWidth : TRACK_SIDE_PAD;
-              const isMajor = idx === 0 || idx === stopCount - 1 || stop.leg === 'interchange';
-              const dotSize = isMajor ? 20 : 14;
-              const dotBorder = getSegmentFillColor(stop.dotStatus.status, palette);
-
-              return (
-                <Pressable
-                  key={`dot-${stop.id}`}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${stop.stationCode} ${stop.stationName}, ${stop.dotStatus.label}. Tap for stop details.`}
-                  hitSlop={12}
-                  onPress={() => setSelectedStopId((curr) => (curr === stop.id ? null : stop.id))}
+              {interchangeIndex !== -1 && stopCount > 1 && (
+                <View
+                  pointerEvents="none"
                   style={[
-                    styles.dotTouchArea,
-                    { left: centerX - 22 },
-                  ]}
-                >
-                  <View
-                    style={[
-                      styles.stationDot,
-                      {
-                        width: dotSize,
-                        height: dotSize,
-                        borderRadius: dotSize / 2,
-                        borderColor:
-                          stop.dotStatus.status === 'no_data' ? palette.border : dotBorder,
-                        backgroundColor: '#ffffff',
-                      },
-                    ]}
-                  />
-                </Pressable>
-              );
-            })}
-
-            {/* White Square Current Train Marker */}
-            <Animated.View
-              pointerEvents="none"
-              accessibilityLabel={`Train marker: ${model.positionLabel}`}
-              style={[styles.trainMarkerOuter, trainMarkerAnimStyle]}
-            >
-              <View style={styles.trainMarkerShadow} />
-              <View style={styles.trainMarkerSquare} />
-            </Animated.View>
-          </View>
-
-          {/* Bottom Alternating Labels (odd indices) */}
-          <View style={styles.labelsBand}>
-            {model.visibleStops.map((stop, idx) => {
-              if (idx % 2 === 0) return null;
-              const centerX =
-                stopCount > 1 ? TRACK_SIDE_PAD + (idx / (stopCount - 1)) * lineWidth : TRACK_SIDE_PAD;
-              const isSelected = selectedStop?.id === stop.id;
-              return (
-                <Pressable
-                  key={`bot-${stop.id}`}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${stop.stationCode} ${stop.stationName}, ${stop.dotStatus.label}. Tap for details.`}
-                  hitSlop={6}
-                  onPress={() => setSelectedStopId((curr) => (curr === stop.id ? null : stop.id))}
-                  style={[
-                    styles.stopLabelCard,
+                    styles.interchangePin,
                     {
-                      left: centerX - 58,
-                      backgroundColor: isSelected ? palette.amber : palette.surface,
-                      borderColor: palette.border,
+                      left:
+                        TRACK_SIDE_PAD + (interchangeIndex / (stopCount - 1)) * lineWidth - 1.5,
+                      backgroundColor: palette.ink,
                     },
                   ]}
-                >
-                  <Text
-                    numberOfLines={1}
+                />
+              )}
+
+              {displayedStops.map((stop, idx) => {
+                const centerX =
+                  stopCount > 1 ? TRACK_SIDE_PAD + (idx / (stopCount - 1)) * lineWidth : TRACK_SIDE_PAD;
+                const isMajor = idx === 0 || idx === stopCount - 1 || stop.leg === 'interchange';
+                const dotSize = isMajor ? 20 : 14;
+                const dotBorder = getSegmentFillColor(stop.dotStatus.status, palette);
+
+                return (
+                  <Pressable
+                    key={`dot-${stop.id}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${stop.stationCode} ${stop.stationName}, ${stop.dotStatus.label}. Tap for stop details.`}
+                    hitSlop={10}
+                    onPress={() => setSelectedStopId((curr) => (curr === stop.id ? null : stop.id))}
                     style={[
-                      styles.stopLabelCode,
-                      { color: isSelected ? '#111111' : palette.ink },
+                      styles.dotTouchArea,
+                      { left: centerX - 22 },
                     ]}
                   >
-                    {stop.stationCode}
-                    {stop.leg === 'interchange' ? ' ⇄' : ''}
-                  </Text>
-                  <Text
-                    numberOfLines={1}
-                    style={[
-                      styles.stopLabelName,
-                      { color: isSelected ? '#111111' : palette.muted },
-                    ]}
+                    <View
+                      style={[
+                        styles.stationDot,
+                        {
+                          width: dotSize,
+                          height: dotSize,
+                          borderRadius: dotSize / 2,
+                          borderColor:
+                            stop.dotStatus.status === 'no_data' ? palette.border : dotBorder,
+                          backgroundColor: '#ffffff',
+                        },
+                      ]}
+                    />
+                  </Pressable>
+                );
+              })}
+
+              <Animated.View
+                pointerEvents="none"
+                accessibilityLabel={`Train marker: ${effectivePositionLabel}`}
+                style={[styles.trainMarkerOuter, trainMarkerAnimStyle]}
+              >
+                <View style={styles.trainMarkerShadow} />
+                <View style={styles.trainMarkerSquare} />
+              </Animated.View>
+            </View>
+
+            {/* 3. Bottom Label Zone (odd-indexed stations only) */}
+            <View style={styles.bottomLabelZone} pointerEvents="box-none">
+              {displayedStops.map((stop, idx) => {
+                if (idx % 2 === 0) return null;
+                const centerX =
+                  stopCount > 1 ? TRACK_SIDE_PAD + (idx / (stopCount - 1)) * lineWidth : TRACK_SIDE_PAD;
+                const isSelected = selectedStop?.id === stop.id;
+                return (
+                  <View
+                    key={`bot-${stop.id}`}
+                    pointerEvents="box-none"
+                    style={[styles.bottomLabelSlot, { left: centerX - LABEL_CARD_WIDTH / 2 }]}
                   >
-                    {stop.stationName}
-                  </Text>
-                  <Text
-                    numberOfLines={1}
-                    style={[
-                      styles.stopLabelTime,
-                      { color: isSelected ? '#111111' : palette.muted },
-                    ]}
-                  >
-                    {getStopSummaryText(stop) || '—'}
-                    {stop.haltMinutes ? ` · ${stop.haltMinutes}m` : ''}
-                  </Text>
-                </Pressable>
-              );
-            })}
+                    <View
+                      pointerEvents="none"
+                      style={[styles.connectorTick, { backgroundColor: palette.border }]}
+                    />
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`${stop.stationCode} ${stop.stationName}, ${stop.dotStatus.label}. Tap for details.`}
+                      hitSlop={6}
+                      onPress={() => setSelectedStopId((curr) => (curr === stop.id ? null : stop.id))}
+                      style={[
+                        styles.stopLabelCard,
+                        {
+                          backgroundColor: isSelected ? palette.amber : palette.surface,
+                          borderColor: palette.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          styles.stopLabelCode,
+                          { color: isSelected ? '#111111' : palette.ink },
+                        ]}
+                      >
+                        {stop.stationCode}
+                        {stop.leg === 'interchange' ? ' ⇄' : ''}
+                      </Text>
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          styles.stopLabelName,
+                          { color: isSelected ? '#111111' : palette.muted },
+                        ]}
+                      >
+                        {stop.stationName}
+                      </Text>
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          styles.stopLabelTime,
+                          { color: isSelected ? '#111111' : palette.muted },
+                        ]}
+                      >
+                        {getStopSummaryText(stop) || '—'}
+                        {stop.haltMinutes ? ` · ${stop.haltMinutes}m` : ''}
+                      </Text>
+                    </Pressable>
+                  </View>
+                );
+              })}
+            </View>
           </View>
         </ScrollView>
       </View>
@@ -699,17 +831,58 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   trackScrollContent: {
-    paddingVertical: spacing.md,
-    gap: spacing.sm,
+    height: 200,
   },
-  labelsBand: {
+  trackCanvas: {
     position: 'relative',
-    height: 62,
+    height: 200,
+  },
+  topLabelZone: {
+    position: 'absolute',
+    top: 8,
+    left: 0,
+    right: 0,
+    height: 76,
+    zIndex: 1,
+  },
+  topLabelSlot: {
+    position: 'absolute',
+    width: LABEL_CARD_WIDTH,
+    height: 76,
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+  },
+  middleTrackZone: {
+    position: 'absolute',
+    top: 88,
+    left: 0,
+    right: 0,
+    height: 24,
+    justifyContent: 'center',
+    zIndex: 2,
+  },
+  bottomLabelZone: {
+    position: 'absolute',
+    top: 116,
+    left: 0,
+    right: 0,
+    height: 76,
+    zIndex: 1,
+  },
+  bottomLabelSlot: {
+    position: 'absolute',
+    width: LABEL_CARD_WIDTH,
+    height: 76,
+    justifyContent: 'flex-start',
+    alignItems: 'center',
+  },
+  connectorTick: {
+    width: 2,
+    height: 10,
   },
   stopLabelCard: {
-    position: 'absolute',
-    width: 116,
-    minHeight: 56,
+    width: LABEL_CARD_WIDTH,
+    height: 60,
     paddingHorizontal: 6,
     paddingVertical: 4,
     borderWidth: 1.5,
@@ -731,41 +904,72 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontVariant: ['tabular-nums'],
   },
-  trackStage: {
-    position: 'relative',
-    height: 44,
-    justifyContent: 'center',
-  },
   trackBar: {
     position: 'absolute',
+    top: 4,
     height: 16,
     borderWidth: 2,
     borderRadius: radius.sm,
     flexDirection: 'row',
     overflow: 'hidden',
+    zIndex: 1,
   },
   segmentBlock: {
     flex: 1,
     height: '100%',
   },
   segmentNoData: {
-    opacity: 0.72,
+    opacity: 0.78,
+  },
+  stripeRow: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    flexDirection: 'row',
+    justifyContent: 'space-evenly',
+    alignItems: 'center',
+  },
+  stripeBar: {
+    width: 3,
+    height: '140%',
+    backgroundColor: 'rgba(255, 255, 255, 0.55)',
+    transform: [{ rotate: '25deg' }],
+  },
+  legToggleRow: {
+    flexDirection: 'row',
+    borderWidth: borderWidths.control,
+    borderRadius: radius.sm,
+    overflow: 'hidden',
+  },
+  legTabBtn: {
+    flex: 1,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+  },
+  legTabText: {
+    ...typography.label,
+    fontSize: 11,
   },
   interchangePin: {
     position: 'absolute',
     width: 3,
     height: 32,
-    top: 6,
-    zIndex: 4,
+    top: -4,
+    zIndex: 1,
   },
   dotTouchArea: {
     position: 'absolute',
     width: 44,
     height: 44,
-    top: 0,
+    top: -10,
     alignItems: 'center',
     justifyContent: 'center',
-    zIndex: 10,
+    zIndex: 2,
   },
   stationDot: {
     borderWidth: 3,
@@ -773,10 +977,10 @@ const styles = StyleSheet.create({
   trainMarkerOuter: {
     position: 'absolute',
     left: 0,
-    top: 13,
+    top: 3,
     width: 18,
     height: 18,
-    zIndex: 20,
+    zIndex: 3,
   },
   trainMarkerShadow: {
     position: 'absolute',
