@@ -11,9 +11,7 @@ import type { Trip } from '../domain/index.ts';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, '../..');
-const catalog = new StaticCatalogLoader(path.join(repoRoot, 'data/static/normalized'));
-const store = createStore();
-const notifier = process.env.SMS_PROVIDER === 'sns' ? new SnsSmsSender() : new MockSmsSender();
+const defaultCatalog = new StaticCatalogLoader(path.join(repoRoot, 'data/static/normalized'));
 
 function json(res: http.ServerResponse, status: number, body: unknown) {
   const payload = JSON.stringify(body);
@@ -36,7 +34,10 @@ async function readBody(req: http.IncomingMessage): Promise<any> {
 
 function notFound(res: http.ServerResponse) { json(res, 404, { error: 'Not found' }); }
 
-export function createApiServer() {
+export function createApiServer(opts?: { store?: ReturnType<typeof createStore>; notifier?: MockSmsSender | SnsSmsSender; catalog?: StaticCatalogLoader }) {
+  const catalog = opts?.catalog ?? defaultCatalog;
+  const store = opts?.store ?? createStore();
+  const notifier = opts?.notifier ?? (process.env.SMS_PROVIDER === 'sns' ? new SnsSmsSender() : new MockSmsSender());
   return http.createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
   const method = req.method ?? 'GET';
@@ -108,9 +109,12 @@ export function createApiServer() {
     const smsMatch = url.pathname.match(/^\/api\/trips\/([^/]+)\/notifications\/sms$/);
     if (smsMatch && method === 'POST') {
       const body = await readBody(req) as { phoneE164?: string; consent?: boolean };
-      const result = upsertSmsOptIn(store, decodeURIComponent(smsMatch[1]), body.phoneE164 ?? '', Boolean(body.consent), nowIso);
+      const tripId = decodeURIComponent(smsMatch[1]);
+      const result = upsertSmsOptIn(store, tripId, body.phoneE164 ?? '', Boolean(body.consent), nowIso);
       if (!result.ok) return json(res, 400, { error: result.error });
-      return json(res, 200, { ok: true, notificationState: { enabled: true, maskedPhone: result.maskedPhone } });
+      // Build pack (no forced live refresh) so server can immediately evaluate/send SMS if already at risk.
+      const pack = await buildTripPack(store, catalog, tripId, nowIso, { refreshLive: false, notifier });
+      return json(res, 200, { ok: true, notificationState: { enabled: true, maskedPhone: result.maskedPhone }, pack });
     }
     if (smsMatch && method === 'DELETE') {
       const ok = removeSmsOptIn(store, decodeURIComponent(smsMatch[1]));

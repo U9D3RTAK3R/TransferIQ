@@ -41,7 +41,7 @@ export async function getTripPack(tripId: string, opts?: { refresh?: boolean }):
   return request(`/api/trips/${encodeURIComponent(tripId)}/pack${q}`);
 }
 
-export async function optInSms(tripId: string, phoneE164: string): Promise<{ ok: boolean; notificationState: { enabled: boolean; maskedPhone: string | null } }> {
+export async function optInSms(tripId: string, phoneE164: string): Promise<{ ok: boolean; notificationState: { enabled: boolean; maskedPhone: string | null }; pack?: TripPackViewModel }> {
   return request(`/api/trips/${encodeURIComponent(tripId)}/notifications/sms`, { method: 'POST', body: JSON.stringify({ phoneE164, consent: true }) });
 }
 

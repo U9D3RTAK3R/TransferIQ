@@ -228,7 +228,7 @@ export function App() {
     setSmsBusy(true); setSmsMessage(null);
     try {
       const res = await optInSms(pack.trip.tripId, normalized);
-      const next = await getTripPack(pack.trip.tripId);
+      const next = res.pack ?? await getTripPack(pack.trip.tripId);
       setPack(next); saveCachedPack(next); setSmsEnabled(true);
       setSmsMessage(`Offline SMS alerts enabled for this trip. ${res.notificationState.maskedPhone ? `Number: ${res.notificationState.maskedPhone}` : ''}`);
       savePendingActionsLocal(clearAction({ type: 'sms_opt_in', tripId: pack.trip.tripId, phoneE164: normalized }));
