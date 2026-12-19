@@ -15,6 +15,7 @@ import {
   type CorridorTrain,
   type StationOption,
 } from './api/server-client';
+import { clearAction, enqueueAction, loadPendingActions, savePendingActions, type PendingAction } from './offline-queue';
 
 const PACK_CACHE_KEY = 'transferiq:last_pack_v2';
 
@@ -71,6 +72,7 @@ export function App() {
   const [rememberPhone, setRememberPhone] = useState<boolean>(() => Boolean(getRememberedPhone()));
   const [smsBusy, setSmsBusy] = useState(false);
   const [smsMessage, setSmsMessage] = useState<string | null>(null);
+  const [pendingActions, setPendingActions] = useState<PendingAction[]>(() => loadPendingActions());
 
   useEffect(() => {
     const on = () => setOffline(false);
@@ -152,10 +154,52 @@ export function App() {
     } finally { setLoading(false); }
   }
 
+  async function flushPendingActions() {
+    if (offline) return;
+    const actions = loadPendingActions();
+    if (actions.length === 0) return;
+    const remaining: PendingAction[] = [];
+    let didComplete = false;
+    for (const action of actions) {
+      try {
+        if (action.type === 'sms_opt_in') await optInSms(action.tripId, action.phoneE164);
+        if (action.type === 'sms_opt_out') await optOutSms(action.tripId);
+        if (action.type === 'complete_trip') { await completeTrip(action.tripId); didComplete = true; }
+      } catch {
+        remaining.push(action);
+      }
+    }
+    savePendingActionsLocal(remaining);
+    if (pack?.trip?.tripId && remaining.length !== actions.length && !didComplete) {
+      try {
+        const next = await getTripPack(pack.trip.tripId, { refresh: false });
+        setPack(next); saveCachedPack(next); setSmsEnabled(next.notificationState.enabled);
+      } catch {
+        // ignore (may have been deleted/expired)
+      }
+    }
+  }
+
+  function savePendingActionsLocal(actions: PendingAction[]) {
+    setPendingActions(actions);
+    savePendingActions(actions);
+  }
+
+  useEffect(() => {
+    if (!offline) { void flushPendingActions(); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [offline]);
+
   async function handleSmsToggle(nextEnabled: boolean) {
     if (!pack?.trip?.tripId) { setSmsMessage('Create a trip first.'); return; }
     setSmsMessage(null);
     if (!nextEnabled) {
+      if (offline) {
+        savePendingActionsLocal(enqueueAction({ type: 'sms_opt_out', tripId: pack.trip.tripId }));
+        setSmsEnabled(false);
+        setSmsMessage('Offline: SMS opt-out queued and will sync when online.');
+        return;
+      }
       setSmsBusy(true);
       try {
         await optOutSms(pack.trip.tripId);
@@ -172,15 +216,22 @@ export function App() {
 
   async function handleSaveSms() {
     if (!pack?.trip?.tripId) return;
-    if (!phone.trim()) { setSmsMessage('Enter a phone number (E.164, e.g. +919876543210).'); return; }
+    const normalized = phone.trim();
+    if (!normalized) { setSmsMessage('Enter a phone number (E.164, e.g. +919876543210).'); return; }
+    if (rememberPhone) setRememberedPhone(normalized); else setRememberedPhone('');
+    if (offline) {
+      savePendingActionsLocal(enqueueAction({ type: 'sms_opt_in', tripId: pack.trip.tripId, phoneE164: normalized }));
+      setSmsEnabled(true);
+      setSmsMessage('Offline: SMS opt-in queued. It will be sent to server when online (number stored locally only for this device).');
+      return;
+    }
     setSmsBusy(true); setSmsMessage(null);
     try {
-      const res = await optInSms(pack.trip.tripId, phone.trim());
-      if (rememberPhone) setRememberedPhone(phone.trim());
-      else setRememberedPhone('');
+      const res = await optInSms(pack.trip.tripId, normalized);
       const next = await getTripPack(pack.trip.tripId);
       setPack(next); saveCachedPack(next); setSmsEnabled(true);
       setSmsMessage(`Offline SMS alerts enabled for this trip. ${res.notificationState.maskedPhone ? `Number: ${res.notificationState.maskedPhone}` : ''}`);
+      savePendingActionsLocal(clearAction({ type: 'sms_opt_in', tripId: pack.trip.tripId, phoneE164: normalized }));
     } catch (e: any) {
       setSmsMessage(e.message ?? 'Failed to enable SMS alerts');
     } finally { setSmsBusy(false); }
@@ -195,6 +246,13 @@ export function App() {
 
   async function handleEndTrip() {
     if (!pack?.trip?.tripId) return;
+    if (offline) {
+      const ended: TripPackViewModel = { ...pack, trip: { ...pack.trip, status: 'COMPLETED' }, notificationState: { enabled: false, maskedPhone: null, consentAtIso: null } };
+      setPack(ended); saveCachedPack(ended); setSmsEnabled(false);
+      savePendingActionsLocal(enqueueAction({ type: 'complete_trip', tripId: pack.trip.tripId }));
+      setSmsMessage('Offline: trip end queued. Server records will be deleted when online. Local copy kept on this device.');
+      return;
+    }
     setLoading(true); setError(null);
     try {
       await completeTrip(pack.trip.tripId);
@@ -207,6 +265,7 @@ export function App() {
       saveCachedPack(ended); // keep local copy for reference (server deleted)
       setSmsEnabled(false);
       setSmsMessage('Trip ended. Server-side trip/contact records deleted. Local copy kept on this device.');
+      savePendingActionsLocal(clearAction({ type: 'complete_trip', tripId: pack.trip.tripId }));
     } catch (e: any) {
       setError(e.message ?? 'Failed to end trip');
     } finally { setLoading(false); }
@@ -233,7 +292,8 @@ export function App() {
       </header>
 
       {error ? <div className="banner banner-error" role="alert">{error}</div> : null}
-      {offline ? <div className="banner banner-warn">You are offline. Showing the last server-computed trip snapshot. No client-side recomputation.</div> : null}
+      {offline ? <div className="banner banner-warn">You are offline. Showing the last server-computed trip snapshot. No client-side recomputation. Actions like SMS opt-in/end trip will be queued and synced when online.</div> : null}
+      {pendingActions.length > 0 ? <div className="banner banner-info">Pending sync actions: {pendingActions.length} (will retry when online).</div> : null}
 
       <section className="panel">
         <h2>Plan connection</h2>
@@ -260,7 +320,7 @@ export function App() {
           <button className="btn primary" onClick={handleCreateTrip} disabled={!canCreate || loading}>
             {loading ? 'Working…' : 'Create / Update trip (server)'}
           </button>
-          <button className="btn" onClick={handleRefresh} disabled={!pack?.trip?.tripId || loading || offline}>Refresh from server</button>
+          <button className="btn" onClick={handleRefresh} disabled={!pack?.trip?.tripId || loading || offline || pack.trip.status !== 'ACTIVE'}>Refresh from server</button>
           {pack?.trip?.tripId ? <button className="btn danger" onClick={handleEndTrip} disabled={loading || offline}>End trip (delete server records)</button> : null}
         </div>
       </section>
@@ -270,7 +330,10 @@ export function App() {
           <section className="panel">
             <div className="panel-header">
               <h2>Live trip status (server-computed)</h2>
-              <span className={`status-pill ${riskTone(evaln.riskLevel)}`}>{evaln.riskLevel}</span>
+              <div style={{display:'flex', gap:8, alignItems:'center'}}>
+                <span className={`status-pill status-neutral`}>{trip.status}</span>
+                <span className={`status-pill ${riskTone(evaln.riskLevel)}`}>{evaln.riskLevel}</span>
+              </div>
             </div>
             <p className="subtle">{pack.dataFreshnessNote}</p>
             <div className="summary-grid">
@@ -282,6 +345,7 @@ export function App() {
               <div className="summary-item"><span className="label">Leg 2 effective departure</span><span className="value">{formatIso(evaln.leg2EffectiveDepartureIso)}</span></div>
               <div className="summary-item"><span className="label">Conservative slack</span><span className="value">{evaln.conservativeSlackMinutes ?? '—'} min</span></div>
               <div className="summary-item"><span className="label">Server time</span><span className="value">{formatIso(pack.serverTimeIso)}</span></div>
+              <div className="summary-item"><span className="label">Trip expires</span><span className="value">{formatIso(trip.expiresAtIso)}</span></div>
             </div>
             <div className="explain-box">
               <strong>What this means:</strong>
@@ -323,7 +387,7 @@ export function App() {
                   <span>Remember on this device for future trips (local only)</span>
                 </label>
                 <div className="actions">
-                  <button className="btn primary" onClick={handleSaveSms} disabled={smsBusy || offline}>{smsBusy ? 'Saving…' : 'Save SMS opt-in (server)'}</button>
+                  <button className="btn primary" onClick={handleSaveSms} disabled={smsBusy}>{smsBusy ? 'Saving…' : offline ? 'Queue SMS opt-in (sync when online)' : 'Save SMS opt-in (server)'}</button>
                   <button className="btn" onClick={handleForgetPhone} type="button">Forget saved number (this device)</button>
                 </div>
                 <p className="subtle">Current server status: {pack.notificationState.enabled ? `enabled (${pack.notificationState.maskedPhone ?? 'masked'})` : 'not enabled'}</p>
