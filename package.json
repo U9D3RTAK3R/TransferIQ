@@ -15,7 +15,9 @@
     "build": "npm run typecheck && npm run build:lambdas && npm run build:frontend",
     "cdk:synth": "npm run build:lambdas && cdk synth --app \"node --experimental-strip-types infra/cdk-app.ts\" --output dist/cdk.out",
     "cdk:deploy": "npm run build:lambdas && cdk deploy --app \"node --experimental-strip-types infra/cdk-app.ts\" --output dist/cdk.out",
-    "catalog:build": "node scripts/build-static-catalog.mjs"
+    "catalog:build": "node scripts/build-static-catalog.mjs",
+    "dev:api": "node --experimental-strip-types backend/server/dev-api.ts",
+    "dev:all": "(npm run dev:api & npm run dev)"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.750.0",
