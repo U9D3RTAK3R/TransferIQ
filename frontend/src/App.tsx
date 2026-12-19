@@ -104,7 +104,7 @@ export function App() {
     if (pack.trip.status !== 'ACTIVE') return;
     const id = window.setInterval(async () => {
       try {
-        const next = await getTripPack(pack.trip.tripId);
+        const next = await getTripPack(pack.trip.tripId, { refresh: true });
         setPack(next);
         saveCachedPack(next);
         setSmsEnabled(next.notificationState.enabled);
@@ -144,7 +144,7 @@ export function App() {
     if (!pack?.trip?.tripId) return;
     setLoading(true); setError(null);
     try {
-      const next = await getTripPack(pack.trip.tripId);
+      const next = await getTripPack(pack.trip.tripId, { refresh: true });
       setPack(next);
       saveCachedPack(next);
     } catch (e: any) {

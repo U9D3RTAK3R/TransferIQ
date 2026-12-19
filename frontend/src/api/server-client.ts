@@ -36,8 +36,9 @@ export async function createTrip(input: {
   return request('/api/trips', { method: 'POST', body: JSON.stringify(input) });
 }
 
-export async function getTripPack(tripId: string): Promise<TripPackViewModel> {
-  return request(`/api/trips/${encodeURIComponent(tripId)}/pack`);
+export async function getTripPack(tripId: string, opts?: { refresh?: boolean }): Promise<TripPackViewModel> {
+  const q = opts?.refresh ? '?refresh=1' : '';
+  return request(`/api/trips/${encodeURIComponent(tripId)}/pack${q}`);
 }
 
 export async function optInSms(tripId: string, phoneE164: string): Promise<{ ok: boolean; notificationState: { enabled: boolean; maskedPhone: string | null } }> {

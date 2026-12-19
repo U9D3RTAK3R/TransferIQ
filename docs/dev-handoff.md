@@ -1,0 +1,38 @@
+# Dev Handoff (TransferIQ / Fog Mode)
+
+Short context so a developer/agent can pick up quickly. See also `docs/transferiq-roadmap.md`.
+
+## Current state (local MVP, working)
+- **Server-driven UI:** frontend renders server pack DTOs only (no business logic/imports from `backend/*`). Main UI: `frontend/src/App.tsx`.
+- **Local API server:** `backend/server/dev-api.ts` (`npm run dev:api`, port 8787). Vite proxies `/api` (`frontend/vite.config.ts`).
+- **Core flow works locally:** create trip (selection-based) -> server builds trip+evaluation+fallbacks+gauge pack -> UI renders. SMS opt-in/out + end-trip work.
+- **Tests passing:** `npm test` (24 pass), `npm run typecheck` passes.
+
+## Key decisions / why
+- **Server-driven over client-eval:** user required no UI business logic. Frontend caches last server pack for offline display (no recompute). This keeps one source of truth and fits “server sends SMS when offline notifications enabled”.
+- **Shared domain stays on server for now:** domain/evaluator/gauge logic lives in `backend/domain/*` and is used by server; frontend gets DTOs (`frontend/src/contracts.ts`).
+- **Leg1->Leg2 tracking bug (fixed):** root cause was frontend `route-gauge` placing marker only from live “current” stop match; when no confirmed current marker it fell to start/unconfirmed. Fix: server `backend/domain/gauge.ts` uses live-confirmed marker first, then **time-based fallback** (now vs leg1 arrival / interchange / leg2 departure / leg2 arrival) and marks stale leg1-current after leg2 start. Also returns `phase` label.
+- **SMS model:** phone stored only in server contact record for active trip (masked in responses, never in trip/pack). “Remember number” is local-device only. On trip end server deletes trip+contact+dedup; UI keeps local cached copy. Auto-expiry timestamp is computed (`30%` of journey, min 120m, max 720m) and lazy-cleaned on access.
+- **SMS trigger:** only when trip SMS opt-in enabled and server alert decision triggers. Mock SMS sender (`backend/server/notifier.ts`) used in local dev; real SNS adapter later. No “network choppy” trigger.
+
+## Important files
+- `backend/domain/gauge.ts` — server gauge/phase model (time-based handoff fix).
+- `backend/server/service.ts` — trip creation, pack build, live refresh hook, expiry cleanup, SMS opt-in/delete/complete.
+- `backend/server/dev-api.ts` — local HTTP routes.
+- `backend/server/alerts.ts` + `notifier.ts` — SMS decision/dedup + mock sender.
+- `frontend/src/api/server-client.ts` — only API client used by UI.
+- `docs/transferiq-roadmap.md` — roadmap/checklist (update as you go).
+
+## Known gaps / next steps
+- Live status in local dev defaults to unavailable unless observation injected/cached; wire real provider fetch path/server refresh policy.
+- Alert policy is simplified in server alerts (should align fully with `backend/notifications/policy.ts` semantics / quiet-hours escalation rules).
+- Auto-expiry is lazy (on access); add scheduled/background cleanup for AWS path.
+- No Playwright e2e yet; add when UI/API stabilizes (threshold reached soon).
+- AWS adapters/CDK for contacts table + SNS SMS + inbound webhook design still pending (see roadmap P4/P6/P7).
+- Frontend offline mutation queue (end/opt-out while offline) not implemented; offline currently shows cached snapshot only.
+
+## Commands
+- `npm run dev:api` — local backend API
+- `npm run dev` — frontend (proxies `/api`)
+- `npm test` — unit tests
+- `npm run typecheck` — TS checks
