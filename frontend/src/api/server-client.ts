@@ -62,3 +62,7 @@ export function setRememberedPhone(phone: string): void {
     else localStorage.removeItem('transferiq:remembered_phone');
   } catch { /* ignore */ }
 }
+
+export async function updateTripPreferences(tripId: string, patch: { minTransferMinutes?: number; alertThresholdMinutes?: number }): Promise<{ ok: boolean; pack: TripPackViewModel }> {
+  return request(`/api/trips/${encodeURIComponent(tripId)}/preferences`, { method: 'PATCH', body: JSON.stringify(patch) });
+}

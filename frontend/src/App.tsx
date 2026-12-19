@@ -12,6 +12,7 @@ import {
   optInSms,
   optOutSms,
   setRememberedPhone,
+  updateTripPreferences,
   type CorridorTrain,
   type StationOption,
 } from './api/server-client';
@@ -150,7 +151,12 @@ export function App() {
       setPack(next);
       saveCachedPack(next);
     } catch (e: any) {
-      setError(`Refresh failed: ${e.message}`);
+      const msg = e.message ?? String(e);
+      if (/not found|expired/i.test(msg)) {
+        setError('Trip not found on server (ended/expired). Showing local cached copy if available.');
+      } else {
+        setError(`Refresh failed: ${msg}`);
+      }
     } finally { setLoading(false); }
   }
 
@@ -321,8 +327,18 @@ export function App() {
             {loading ? 'Working…' : 'Create / Update trip (server)'}
           </button>
           <button className="btn" onClick={handleRefresh} disabled={!pack?.trip?.tripId || loading || offline || pack.trip.status !== 'ACTIVE'}>Refresh from server</button>
-          {pack?.trip?.tripId ? <button className="btn danger" onClick={handleEndTrip} disabled={loading || offline}>End trip (delete server records)</button> : null}
+          {pack?.trip?.tripId && pack.trip.status === 'ACTIVE' ? <button className="btn danger" onClick={handleEndTrip} disabled={loading}>{offline ? 'End trip (queue delete)' : 'End trip (delete server records)'}</button> : null}
+          {pack?.trip?.tripId && pack.trip.status === 'ACTIVE' ? <button className="btn" disabled={loading || offline} onClick={async () => {
+            if (!pack?.trip?.tripId) return;
+            setLoading(true); setError(null);
+            try {
+              const res = await updateTripPreferences(pack.trip.tripId, { minTransferMinutes, alertThresholdMinutes });
+              setPack(res.pack); saveCachedPack(res.pack);
+            } catch (e: any) { setError(e.message ?? 'Failed to update preferences'); }
+            finally { setLoading(false); }
+          }}>Apply preferences to active trip</button> : null}
         </div>
+        <p className="subtle">No business logic runs in the UI. The server computes risk, gauge, fallbacks, and SMS eligibility.</p>
       </section>
 
       {pack && trip && evaln ? (

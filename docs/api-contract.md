@@ -15,6 +15,7 @@ Base: `/api` (Vite proxies to `localhost:8787` in dev). JSON only.
   - stores ephemeral trip contact; never returns raw phone number
 - `DELETE /api/trips/{tripId}/notifications/sms` -> disables + deletes contact (idempotent)
 - `POST /api/trips/{tripId}/complete` -> deletes trip/contact/dedup server-side
+- `PATCH /api/trips/{tripId}/preferences` -> `{ ok, pack }` (server recomputes pack)
 - `POST /api/webhooks/sms/inbound` -> `501` placeholder (reserved for future provider-authenticated STOP/STATUS/START)
 - `GET /api/debug/sms-outbox` (dev only) -> masked mock SMS outbox
 - `POST /api/dev/observations` (dev only) -> inject a train observation into store (simulates live feed)
