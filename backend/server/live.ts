@@ -1,9 +1,12 @@
 import { AuthorizedFeedAdapter } from '../ingestion/adapters/authorized-adapter.ts';
 import type { TrainObservation } from '../domain/index.ts';
 
-function env(name: string): string | undefined {
-  const v = process.env[name];
-  return v && v.trim() ? v.trim() : undefined;
+function env(...names: string[]): string | undefined {
+  for (const name of names) {
+    const v = process.env[name];
+    if (v && v.trim()) return v.trim();
+  }
+  return undefined;
 }
 
 const DEFAULT_CACHE_TTL_MS = 60_000;
@@ -32,7 +35,7 @@ export async function fetchLiveObservation(
   travelDate: string,
   opts?: { bypassCache?: boolean; nowMs?: number }
 ): Promise<TrainObservation | null> {
-  const baseUrl = env('LIVE_TRAIN_API_URL') ?? env('AUTHORIZED_FEED_BASE_URL');
+  const baseUrl = env('LIVE_TRAIN_API_URL', 'AUTHORIZED_FEED_BASE_URL');
   if (!baseUrl) return null;
 
   const mode = env('TRAIN_FEED_PROVIDER');
@@ -54,14 +57,14 @@ export async function fetchLiveObservation(
 
   const adapter = new AuthorizedFeedAdapter({
     baseUrl,
-    apiKey: env('LIVE_TRAIN_API_KEY') ?? env('AUTHORIZED_FEED_API_KEY'),
-    providerName: env('LIVE_TRAIN_PROVIDER_NAME') ?? env('AUTHORIZED_FEED_PROVIDER_NAME') ?? 'Live Rail Feed',
-    statusPath: env('LIVE_TRAIN_STATUS_PATH') ?? env('AUTHORIZED_FEED_STATUS_PATH'),
-    authMode: (env('LIVE_TRAIN_AUTH_MODE') ?? env('AUTHORIZED_FEED_AUTH_MODE')) as any,
-    rapidApiHost: env('LIVE_TRAIN_RAPIDAPI_HOST') ?? env('AUTHORIZED_FEED_RAPIDAPI_HOST'),
-    trainParam: env('LIVE_TRAIN_TRAIN_PARAM') ?? env('AUTHORIZED_FEED_TRAIN_PARAM'),
-    dateParam: env('LIVE_TRAIN_DATE_PARAM') ?? env('AUTHORIZED_FEED_DATE_PARAM'),
-    apiKeyParam: env('AUTHORIZED_FEED_API_KEY_PARAM'),
+    apiKey: env('LIVE_TRAIN_API_KEY', 'AUTHORIZED_FEED_API_KEY'),
+    providerName: env('LIVE_TRAIN_PROVIDER_NAME', 'AUTHORIZED_FEED_PROVIDER_NAME') ?? 'Live Rail Feed',
+    statusPath: env('LIVE_TRAIN_STATUS_PATH', 'AUTHORIZED_FEED_STATUS_PATH'),
+    authMode: (env('LIVE_TRAIN_AUTH_MODE', 'AUTHORIZED_FEED_AUTH_MODE')) as any,
+    rapidApiHost: env('LIVE_TRAIN_RAPIDAPI_HOST', 'AUTHORIZED_FEED_RAPIDAPI_HOST'),
+    trainParam: env('LIVE_TRAIN_TRAIN_PARAM', 'AUTHORIZED_FEED_TRAIN_PARAM'),
+    dateParam: env('LIVE_TRAIN_DATE_PARAM', 'AUTHORIZED_FEED_DATE_PARAM'),
+    apiKeyParam: env('AUTHORIZED_FEED_API_KEY_PARAM', 'LIVE_TRAIN_API_KEY_PARAM'),
   });
 
   const promise = adapter

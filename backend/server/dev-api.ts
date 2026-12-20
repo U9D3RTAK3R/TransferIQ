@@ -197,12 +197,23 @@ export function createApiServer(opts?: { store?: ReturnType<typeof createStore>;
       if (!result.ok) return json(res, 400, { error: result.error });
       // Build pack (no forced live refresh) so server can immediately evaluate/send SMS if already at risk.
       const pack = await buildTripPack(store, catalog, tripId, nowIso, { refreshLive: false, notifier });
-      return json(res, 200, { ok: true, notificationState: { enabled: true, maskedPhone: result.maskedPhone }, pack });
+      return json(res, 200, {
+        ok: true,
+        notificationState: {
+          enabled: true,
+          maskedPhone: result.maskedPhone,
+          consentAtIso: pack?.notificationState.consentAtIso ?? nowIso,
+        },
+        pack,
+      });
     }
     if (smsMatch && method === 'DELETE') {
-      const ok = removeSmsOptIn(store, decodeURIComponent(smsMatch[1]));
-      if (!ok) return json(res, 404, { error: 'Trip not found' });
-      return json(res, 200, { ok: true, notificationState: { enabled: false, maskedPhone: null } });
+      removeSmsOptIn(store, decodeURIComponent(smsMatch[1]));
+      // Idempotent: also succeeds if the trip already expired or was completed.
+      return json(res, 200, {
+        ok: true,
+        notificationState: { enabled: false, maskedPhone: null, consentAtIso: null },
+      });
     }
 
     const completeMatch = url.pathname.match(/^\/api\/trips\/([^/]+)\/complete$/);

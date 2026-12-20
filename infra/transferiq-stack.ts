@@ -20,6 +20,14 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, '..');
 
+function envFirst(...names: string[]): string | undefined {
+  for (const name of names) {
+    const value = process.env[name];
+    if (value && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
 export class TransferIqStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
     super(scope, id, props);
@@ -87,13 +95,66 @@ export class TransferIqStack extends cdk.Stack {
       },
     });
 
-    const liveFeedEnv = {
-      TRAIN_FEED_PROVIDER: process.env.TRAIN_FEED_PROVIDER ?? 'demo',
-      LIVE_TRAIN_API_URL: process.env.LIVE_TRAIN_API_URL ?? '',
-      LIVE_TRAIN_API_KEY: process.env.LIVE_TRAIN_API_KEY ?? '',
-      LIVE_TRAIN_AUTH_MODE: process.env.LIVE_TRAIN_AUTH_MODE ?? 'x-api-key',
-      LIVE_TRAIN_PROVIDER_NAME: process.env.LIVE_TRAIN_PROVIDER_NAME ?? 'irctc_dev',
-      LIVE_TRAIN_DATE_PARAM: process.env.LIVE_TRAIN_DATE_PARAM ?? 'date',
+    const liveBaseUrl =
+      envFirst('LIVE_TRAIN_API_URL', 'AUTHORIZED_FEED_BASE_URL') ?? '';
+    const liveApiKey =
+      envFirst('LIVE_TRAIN_API_KEY', 'AUTHORIZED_FEED_API_KEY') ?? '';
+    const liveAuthMode =
+      envFirst('LIVE_TRAIN_AUTH_MODE', 'AUTHORIZED_FEED_AUTH_MODE') ?? 'x-api-key';
+    const liveProviderName =
+      envFirst('LIVE_TRAIN_PROVIDER_NAME', 'AUTHORIZED_FEED_PROVIDER_NAME') ?? 'irctc_dev';
+    const liveStatusPath = envFirst('LIVE_TRAIN_STATUS_PATH', 'AUTHORIZED_FEED_STATUS_PATH');
+    const liveRapidApiHost = envFirst(
+      'LIVE_TRAIN_RAPIDAPI_HOST',
+      'AUTHORIZED_FEED_RAPIDAPI_HOST'
+    );
+    const liveTrainParam = envFirst('LIVE_TRAIN_TRAIN_PARAM', 'AUTHORIZED_FEED_TRAIN_PARAM');
+    const liveDateParam = envFirst('LIVE_TRAIN_DATE_PARAM', 'AUTHORIZED_FEED_DATE_PARAM') ?? 'date';
+    const liveApiKeyParam = envFirst(
+      'AUTHORIZED_FEED_API_KEY_PARAM',
+      'LIVE_TRAIN_API_KEY_PARAM'
+    );
+    const irctcCatalogBaseUrl = envFirst('IRCTC_CATALOG_BASE_URL');
+    const irctcCatalogApiKey = envFirst('IRCTC_CATALOG_API_KEY');
+
+    const liveFeedEnv: Record<string, string> = {
+      TRAIN_FEED_PROVIDER: envFirst('TRAIN_FEED_PROVIDER') ?? 'demo',
+      LIVE_TRAIN_API_URL: liveBaseUrl,
+      AUTHORIZED_FEED_BASE_URL: liveBaseUrl,
+      LIVE_TRAIN_API_KEY: liveApiKey,
+      AUTHORIZED_FEED_API_KEY: liveApiKey,
+      LIVE_TRAIN_AUTH_MODE: liveAuthMode,
+      AUTHORIZED_FEED_AUTH_MODE: liveAuthMode,
+      LIVE_TRAIN_PROVIDER_NAME: liveProviderName,
+      AUTHORIZED_FEED_PROVIDER_NAME: liveProviderName,
+      LIVE_TRAIN_DATE_PARAM: liveDateParam,
+      AUTHORIZED_FEED_DATE_PARAM: liveDateParam,
+      ...(liveStatusPath
+        ? {
+            LIVE_TRAIN_STATUS_PATH: liveStatusPath,
+            AUTHORIZED_FEED_STATUS_PATH: liveStatusPath,
+          }
+        : {}),
+      ...(liveRapidApiHost
+        ? {
+            LIVE_TRAIN_RAPIDAPI_HOST: liveRapidApiHost,
+            AUTHORIZED_FEED_RAPIDAPI_HOST: liveRapidApiHost,
+          }
+        : {}),
+      ...(liveTrainParam
+        ? {
+            LIVE_TRAIN_TRAIN_PARAM: liveTrainParam,
+            AUTHORIZED_FEED_TRAIN_PARAM: liveTrainParam,
+          }
+        : {}),
+      ...(liveApiKeyParam
+        ? {
+            AUTHORIZED_FEED_API_KEY_PARAM: liveApiKeyParam,
+            LIVE_TRAIN_API_KEY_PARAM: liveApiKeyParam,
+          }
+        : {}),
+      ...(irctcCatalogBaseUrl ? { IRCTC_CATALOG_BASE_URL: irctcCatalogBaseUrl } : {}),
+      ...(irctcCatalogApiKey ? { IRCTC_CATALOG_API_KEY: irctcCatalogApiKey } : {}),
     };
 
     // 5. Lambda Functions (with X-Ray tracing enabled)
@@ -105,11 +166,13 @@ export class TransferIqStack extends cdk.Stack {
       tracing: lambda.Tracing.ACTIVE,
       environment: {
         OBSERVATIONS_TABLE_NAME: observationsTable.tableName,
+        TRIPS_TABLE_NAME: tripsTable.tableName,
         EVENT_BUS_NAME: eventBus.eventBusName,
         ...liveFeedEnv,
       },
     });
     observationsTable.grantReadWriteData(ingestionLambda);
+    tripsTable.grantReadData(ingestionLambda);
     eventBus.grantPutEventsTo(ingestionLambda);
 
     // Periodic feed poll via EventBridge Rule (every 5 minutes)
@@ -235,6 +298,13 @@ export class TransferIqStack extends cdk.Stack {
     tripsTable.grantReadWriteData(apiLambda);
     tripContactsTable.grantReadWriteData(apiLambda);
     alertDedupTable.grantReadWriteData(apiLambda);
+    // Immediate post-opt-in SMS evaluation publishes directly to a phone number.
+    apiLambda.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['sns:Publish'],
+        resources: ['*'],
+      })
+    );
 
     const httpApi = new apigwv2.HttpApi(this, 'TransferIqHttpApi', {
       corsPreflight: {
@@ -254,66 +324,28 @@ export class TransferIqStack extends cdk.Stack {
       'TripApiIntegration',
       apiLambda
     );
-    httpApi.addRoutes({
-      path: '/health',
-      methods: [apigwv2.HttpMethod.GET],
-      integration: apiIntegration,
-    });
-    httpApi.addRoutes({
-      path: '/api/health',
-      methods: [apigwv2.HttpMethod.GET],
-      integration: apiIntegration,
-    });
-    httpApi.addRoutes({
-      path: '/trains/status',
-      methods: [apigwv2.HttpMethod.GET],
-      integration: apiIntegration,
-    });
-    httpApi.addRoutes({
-      path: '/catalog/stations',
-      methods: [apigwv2.HttpMethod.GET],
-      integration: apiIntegration,
-    });
-    httpApi.addRoutes({
-      path: '/catalog/corridor',
-      methods: [apigwv2.HttpMethod.GET],
-      integration: apiIntegration,
-    });
-    httpApi.addRoutes({
-      path: '/catalog/trains/{trainNo}',
-      methods: [apigwv2.HttpMethod.GET],
-      integration: apiIntegration,
-    });
-    httpApi.addRoutes({
-      path: '/trips',
-      methods: [apigwv2.HttpMethod.POST],
-      integration: apiIntegration,
-    });
-    httpApi.addRoutes({
-      path: '/trips/{tripId}/pack',
-      methods: [apigwv2.HttpMethod.GET],
-      integration: apiIntegration,
-    });
-    httpApi.addRoutes({
-      path: '/trips/{tripId}',
-      methods: [apigwv2.HttpMethod.PATCH],
-      integration: apiIntegration,
-    });
-    httpApi.addRoutes({
-      path: '/trips/{tripId}/notifications/sms',
-      methods: [apigwv2.HttpMethod.POST, apigwv2.HttpMethod.DELETE],
-      integration: apiIntegration,
-    });
-    httpApi.addRoutes({
-      path: '/trips/{tripId}/complete',
-      methods: [apigwv2.HttpMethod.POST],
-      integration: apiIntegration,
-    });
-    httpApi.addRoutes({
-      path: '/webhooks/sms/inbound',
-      methods: [apigwv2.HttpMethod.POST],
-      integration: apiIntegration,
-    });
+    const addApiRoutes = (routePath: string, methods: apigwv2.HttpMethod[]) => {
+      // Register both prefixed and unprefixed routes so the frontend works with
+      // VITE_API_BASE_URL set to either the API origin or an origin ending in /api.
+      httpApi.addRoutes({ path: routePath, methods, integration: apiIntegration });
+      httpApi.addRoutes({ path: `/api${routePath}`, methods, integration: apiIntegration });
+    };
+
+    addApiRoutes('/health', [apigwv2.HttpMethod.GET]);
+    addApiRoutes('/trains/status', [apigwv2.HttpMethod.GET]);
+    addApiRoutes('/catalog/stations', [apigwv2.HttpMethod.GET]);
+    addApiRoutes('/catalog/corridor', [apigwv2.HttpMethod.GET]);
+    addApiRoutes('/catalog/trains/{trainNo}', [apigwv2.HttpMethod.GET]);
+    addApiRoutes('/trips', [apigwv2.HttpMethod.POST]);
+    addApiRoutes('/trips/{tripId}/pack', [apigwv2.HttpMethod.GET]);
+    addApiRoutes('/trips/{tripId}/preferences', [apigwv2.HttpMethod.PATCH]);
+    addApiRoutes('/trips/{tripId}', [apigwv2.HttpMethod.PATCH]);
+    addApiRoutes('/trips/{tripId}/notifications/sms', [
+      apigwv2.HttpMethod.POST,
+      apigwv2.HttpMethod.DELETE,
+    ]);
+    addApiRoutes('/trips/{tripId}/complete', [apigwv2.HttpMethod.POST]);
+    addApiRoutes('/webhooks/sms/inbound', [apigwv2.HttpMethod.POST]);
 
     // 9. CloudWatch Observability (DLQ Alarm + Dashboard)
     new cloudwatch.Alarm(this, 'EvaluationDlqAlarm', {

@@ -143,8 +143,13 @@ export async function processObservationUpdate(
         new StartExecutionCommand({
           stateMachineArn,
           input: JSON.stringify({
-            trip,
+            trip: {
+              ...trip,
+              smsAlertsEnabled:
+                (tripRecord as Trip & { smsAlertsEnabled?: boolean }).smsAlertsEnabled ?? false,
+            },
             evaluation,
+            fallbackOptions: [],
           }),
         })
       );

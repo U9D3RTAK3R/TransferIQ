@@ -1,5 +1,6 @@
 import {
   buildGaugeViewModel,
+  buildSelectionTripId,
   computeTripExpiry,
   evaluateConnection,
   normalizePhoneE164,
@@ -131,7 +132,14 @@ export function createTripFromSelection(store: AppStore, catalog: CatalogSource,
   const alertThresholdMinutes = input.alertThresholdMinutes ?? 15;
 
   const trip: Trip = {
-    tripId: `trip-${origin}-${interchange}-${destination}-${travelDate}-${leg1TrainNumber}-${leg2TrainNumber}`,
+    tripId: buildSelectionTripId({
+      origin,
+      interchange,
+      destination,
+      travelDate,
+      leg1TrainNumber,
+      leg2TrainNumber,
+    }),
     origin, interchange, destination, travelDate,
     leg1: {
       trainNumber: leg1Schedule.trainNumber,
@@ -178,6 +186,11 @@ export function createTripFromSelection(store: AppStore, catalog: CatalogSource,
 
 export function createTrip(store: AppStore, input: Trip, nowIso = new Date().toISOString()): TripRecord {
   const record = buildTripRecord(input, nowIso);
+  // Re-syncing the same trip must not silently disable an existing active SMS opt-in.
+  const existingContact = store.contacts.get(record.tripId);
+  if (store.trips.get(record.tripId)?.smsAlertsEnabled && existingContact?.status === 'ACTIVE') {
+    record.smsAlertsEnabled = true;
+  }
   store.trips.set(record.tripId, record);
   return record;
 }

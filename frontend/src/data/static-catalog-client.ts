@@ -36,6 +36,19 @@ const BACKEND_API_BASE = viteString('VITE_API_BASE_URL').replace(/\/+$/, '');
 const REMOTE_CATALOG_TIMEOUT_MS = 8_000;
 const REMOTE_CATALOG_TTL_MS = 24 * 60 * 60_000;
 
+function resolveBackendUrl(path: string): string {
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  if (!BACKEND_API_BASE) return normalized;
+  if (BACKEND_API_BASE.endsWith('/api') && normalized.startsWith('/api/')) {
+    return `${BACKEND_API_BASE}${normalized.slice(4)}`;
+  }
+  const isRemoteGateway = /^https?:\/\/(?!localhost|127\.0\.0\.1)/i.test(BACKEND_API_BASE);
+  if (isRemoteGateway && !BACKEND_API_BASE.endsWith('/api') && normalized.startsWith('/api/')) {
+    return `${BACKEND_API_BASE}${normalized.slice(4)}`;
+  }
+  return `${BACKEND_API_BASE}${normalized}`;
+}
+
 let backendCatalogAvailable: boolean | null = null;
 
 export function setBackendCatalogAvailability(available: boolean): void {
@@ -143,7 +156,7 @@ async function fetchRemoteStations(): Promise<{ available: boolean; stations: St
     const backendResponse = await fetchRemoteJson<{
       available?: boolean;
       stations?: Array<{ code: string; name: string }>;
-    }>(`${BACKEND_API_BASE}/api/catalog/stations`);
+    }>(resolveBackendUrl('/api/catalog/stations'));
     if (
       backendResponse &&
       backendResponse.available !== false &&
@@ -191,7 +204,7 @@ async function fetchRemoteCorridorTrains(
 
   if (backendCatalogAvailable !== false) {
     const backendResponse = await fetchRemoteJson<{ available?: boolean; trains?: unknown }>(
-      `${BACKEND_API_BASE}/api/catalog/corridor?${query}`
+      resolveBackendUrl(`/api/catalog/corridor?${query}`)
     );
     if (backendResponse && backendResponse.available !== false) {
       loaded = true;
@@ -249,7 +262,7 @@ async function fetchRemoteTrainSchedule(
     const backendResponse = await fetchRemoteJson<{
       available?: boolean;
       schedule?: unknown;
-    }>(`${BACKEND_API_BASE}/api/catalog/trains/${encodeURIComponent(cleanTrainNumber)}`);
+    }>(resolveBackendUrl(`/api/catalog/trains/${encodeURIComponent(cleanTrainNumber)}`));
     if (backendResponse && backendResponse.available !== false) {
       loaded = true;
       schedule = backendResponse.schedule

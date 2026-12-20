@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildIstIsoTimestamp,
+  buildSelectionTripId,
   diffMinutes,
   evaluateConnection,
   formatDurationMinutes,
@@ -1158,7 +1159,14 @@ export function App() {
     const l2EffectiveDate = l2EffectiveDateStr;
 
     return {
-      tripId: `trip-${origin}-${interchange}-${destination}-${travelDate}`,
+      tripId: buildSelectionTripId({
+        origin,
+        interchange,
+        destination,
+        travelDate,
+        leg1TrainNumber: staticLeg1Schedule.trainNumber,
+        leg2TrainNumber: staticLeg2Schedule.trainNumber,
+      }),
       origin,
       interchange,
       destination,
@@ -1249,6 +1257,11 @@ export function App() {
   const isSearchCommitted = Boolean(
     areAllTrainIdentitiesReady && committedSearchKey === currentSearchKey
   );
+  // Deterministic trip id shared with the local/AWS backend. Available even
+  // offline or before POST /trips succeeds, so SMS/complete actions can be
+  // queued and later flushed against the same server trip.
+  const activeServerTripId =
+    trip && areAllTrainIdentitiesReady && !isLeg1AfterLeg2 ? trip.tripId : '';
 
   const nowIso = useMemo(() => new Date(nowTickMs).toISOString(), [nowTickMs]);
 
@@ -1259,6 +1272,15 @@ export function App() {
       const hasInternet = await checkInternetConnectivity();
       setIsBrowserOffline(!hasInternet);
       clearLiveApiCache();
+      if (hasInternet) {
+        try {
+          const health = await checkServerHealth();
+          setServerHealthy(Boolean(health.ok));
+          setBackendCatalogAvailability(Boolean(health.ok));
+        } catch {
+          setServerHealthy(false);
+        }
+      }
       const pending = await listPendingMutations();
       for (const item of pending) {
         const ok = await reconcilePendingMutation(item);
@@ -2248,6 +2270,25 @@ export function App() {
           ? { className: 'badge state-unavailable', label: 'In-app only' }
           : { className: 'badge state-unavailable', label: 'In-app only' };
 
+  const selectionTripPayload = trip
+    ? {
+        origin: trip.origin,
+        interchange: trip.interchange,
+        destination: trip.destination,
+        travelDate: trip.travelDate,
+        leg1TrainNumber: trip.leg1.trainNumber,
+        leg2TrainNumber: trip.leg2.trainNumber,
+        leg1TrainName: trip.leg1.trainName,
+        leg2TrainName: trip.leg2.trainName,
+        leg1DepartureIso: trip.leg1.scheduledDepartureIso,
+        leg1ArrivalIso: trip.leg1.scheduledArrivalIso,
+        leg2DepartureIso: trip.leg2.scheduledDepartureIso,
+        leg2ArrivalIso: trip.leg2.scheduledArrivalIso,
+        minTransferMinutes: dynamicPolicy?.transferMinutes ?? trip.minTransferMinutes,
+        alertThresholdMinutes: dynamicPolicy?.thresholdMinutes ?? trip.alertThresholdMinutes,
+      }
+    : null;
+
   // Sync active trip to backend API (POST /trips) ONLY after Search is committed
   useEffect(() => {
     if (!isSearchCommitted || !trip || !areAllTrainIdentitiesReady || isLeg1AfterLeg2 || isBrowserOffline || serverHealthy !== true) {
@@ -2258,13 +2299,15 @@ export function App() {
     if (syncKey === serverSyncKeyRef.current) return;
     serverSyncKeyRef.current = syncKey;
 
-    void createServerTrip({
+    void createServerTrip(selectionTripPayload ?? {
       origin: trip.origin,
       interchange: trip.interchange,
       destination: trip.destination,
       travelDate: trip.travelDate,
       leg1TrainNumber: trip.leg1.trainNumber,
       leg2TrainNumber: trip.leg2.trainNumber,
+      leg1TrainName: trip.leg1.trainName,
+      leg2TrainName: trip.leg2.trainName,
       leg1DepartureIso: trip.leg1.scheduledDepartureIso,
       leg1ArrivalIso: trip.leg1.scheduledArrivalIso,
       leg2DepartureIso: trip.leg2.scheduledDepartureIso,
@@ -2330,9 +2373,14 @@ export function App() {
         }
       }
       savePendingActionsLocal(remaining);
-      if (serverPack?.trip?.tripId && remaining.length !== actions.length && !didComplete) {
+      if (
+        (serverPack?.trip?.tripId || activeServerTripId) &&
+        remaining.length !== actions.length &&
+        !didComplete
+      ) {
+        const refreshTripId = serverPack?.trip?.tripId ?? activeServerTripId;
         try {
-          const next = await getServerTripPack(serverPack.trip.tripId, { refresh: false });
+          const next = await getServerTripPack(refreshTripId, { refresh: false });
           setServerPack(next);
           setSmsEnabled(next.notificationState.enabled);
         } catch {
@@ -2340,10 +2388,10 @@ export function App() {
         }
       }
     })();
-  }, [isBrowserOffline, serverPack?.trip?.tripId]);
+  }, [isBrowserOffline, serverPack?.trip?.tripId, activeServerTripId, serverHealthy]);
 
   const handleSmsToggle = async (nextEnabled: boolean) => {
-    const tripId = serverPack?.trip?.tripId;
+    const tripId = activeServerTripId || serverPack?.trip?.tripId;
     if (!tripId) {
       setSmsMessage('Select your route and both trains first to enable server SMS alerts.');
       return;
@@ -2359,9 +2407,25 @@ export function App() {
       setSmsBusy(true);
       try {
         await optOutSms(tripId);
-        const next = await getServerTripPack(tripId);
-        setServerPack(next);
         setSmsEnabled(false);
+        setServerPack((prev) =>
+          prev && prev.trip.tripId === tripId
+            ? {
+                ...prev,
+                notificationState: { enabled: false, maskedPhone: null, consentAtIso: null },
+                trip: { ...prev.trip, smsAlertsEnabled: false },
+              }
+            : prev
+        );
+        if (serverPack?.trip?.tripId === tripId) {
+          try {
+            const next = await getServerTripPack(tripId);
+            setServerPack(next);
+          } catch {
+            /* keep optimistic disabled state */
+          }
+        }
+        savePendingActionsLocal(clearAction({ type: 'sms_opt_out', tripId }));
         setSmsMessage('Offline SMS alerts disabled for this trip. Server contact removed.');
       } catch (e: unknown) {
         setSmsMessage(e instanceof Error ? e.message : 'Failed to disable SMS alerts');
@@ -2374,8 +2438,11 @@ export function App() {
   };
 
   const handleSaveSms = async () => {
-    const tripId = serverPack?.trip?.tripId;
-    if (!tripId) return;
+    const tripId = activeServerTripId || serverPack?.trip?.tripId;
+    if (!tripId) {
+      setSmsMessage('Select your route and both trains first to enable server SMS alerts.');
+      return;
+    }
     const normalized = phone.trim();
     if (!normalized) {
       setSmsMessage('Enter a phone number in E.164 format (e.g. +919876543210).');
@@ -2393,12 +2460,28 @@ export function App() {
     setSmsBusy(true);
     setSmsMessage(null);
     try {
-      const res = await optInSms(tripId, normalized);
-      const next = res.pack ?? (await getServerTripPack(tripId));
+      let targetTripId = tripId;
+      // The websocket/HTTP sync effect may not have created the server trip yet
+      // (e.g. user enabled SMS immediately after selecting trains); create it now.
+      if (
+        !serverPack?.trip?.tripId ||
+        serverPack.trip.tripId !== tripId ||
+        serverPack.trip.status !== 'ACTIVE'
+      ) {
+        if (!selectionTripPayload) {
+          throw new Error('Select your route and both trains first to enable server SMS alerts.');
+        }
+        const created = await createServerTrip(selectionTripPayload);
+        targetTripId = created.tripId;
+        setServerPack(created.pack);
+        setServerHealthy(true);
+      }
+      const res = await optInSms(targetTripId, normalized);
+      const next = res.pack ?? (await getServerTripPack(targetTripId));
       setServerPack(next);
       setSmsEnabled(true);
       setSmsMessage(`Server SMS alerts enabled.${res.notificationState.maskedPhone ? ` Number: ${res.notificationState.maskedPhone}` : ''}`);
-      savePendingActionsLocal(clearAction({ type: 'sms_opt_in', tripId, phoneE164: normalized }));
+      savePendingActionsLocal(clearAction({ type: 'sms_opt_in', tripId: targetTripId, phoneE164: normalized }));
     } catch (e: unknown) {
       setSmsMessage(e instanceof Error ? e.message : 'Failed to enable SMS alerts');
     } finally {
@@ -2414,7 +2497,7 @@ export function App() {
   };
 
   const handleEndServerTrip = async () => {
-    const tripId = serverPack?.trip?.tripId;
+    const tripId = activeServerTripId || serverPack?.trip?.tripId;
     if (!tripId) return;
     try {
       localStorage.removeItem('transferiq:last_pack_v2');
@@ -2678,7 +2761,8 @@ export function App() {
                 >
                   Send test alert
                 </button>
-                {serverPack?.trip?.tripId && serverPack.trip.status === 'ACTIVE' && (
+                {(serverPack?.trip?.tripId || activeServerTripId) &&
+                  (!serverPack || serverPack.trip.status === 'ACTIVE') && (
                   <button
                     type="button"
                     className="btn-toolbar"
@@ -2714,7 +2798,7 @@ export function App() {
                     type="checkbox"
                     checked={smsEnabled}
                     onChange={(e) => void handleSmsToggle(e.target.checked)}
-                    disabled={smsBusy || !serverPack?.trip?.tripId}
+                    disabled={smsBusy || !(activeServerTripId || serverPack?.trip?.tripId)}
                   />
                   <span>Enable offline SMS alerts for this trip (server-sent)</span>
                 </label>
@@ -2744,7 +2828,7 @@ export function App() {
                       <button
                         type="button"
                         className="btn-primary"
-                        disabled={smsBusy || !serverPack?.trip?.tripId}
+                        disabled={smsBusy || !(activeServerTripId || serverPack?.trip?.tripId)}
                         onClick={() => void handleSaveSms()}
                       >
                         {smsBusy ? 'Saving…' : isBrowserOffline ? 'Queue SMS opt-in' : 'Save SMS opt-in (server)'}

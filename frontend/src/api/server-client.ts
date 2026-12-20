@@ -65,6 +65,8 @@ export async function createTrip(input: {
   travelDate: string;
   leg1TrainNumber: string;
   leg2TrainNumber: string;
+  leg1TrainName?: string;
+  leg2TrainName?: string;
   leg1DepartureIso?: string;
   leg1ArrivalIso?: string;
   leg2DepartureIso?: string;
@@ -80,8 +82,22 @@ export async function getTripPack(tripId: string, opts?: { refresh?: boolean }):
   return request(`/api/trips/${encodeURIComponent(tripId)}/pack${q}`);
 }
 
-export async function optInSms(tripId: string, phoneE164: string): Promise<{ ok: boolean; notificationState: { enabled: boolean; maskedPhone: string | null }; pack?: TripPackViewModel }> {
-  return request(`/api/trips/${encodeURIComponent(tripId)}/notifications/sms`, { method: 'POST', body: JSON.stringify({ phoneE164, consent: true }) });
+export async function optInSms(
+  tripId: string,
+  phoneE164: string
+): Promise<{
+  ok: boolean;
+  notificationState: {
+    enabled: boolean;
+    maskedPhone: string | null;
+    consentAtIso?: string | null;
+  };
+  pack?: TripPackViewModel;
+}> {
+  return request(`/api/trips/${encodeURIComponent(tripId)}/notifications/sms`, {
+    method: 'POST',
+    body: JSON.stringify({ phoneE164, consent: true }),
+  });
 }
 
 export async function optOutSms(tripId: string): Promise<{ ok: boolean }> {

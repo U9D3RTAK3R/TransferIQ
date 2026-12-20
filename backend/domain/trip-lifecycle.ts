@@ -10,6 +10,24 @@ export interface TripExpiryResult {
 }
 
 /**
+ * Deterministic trip identifier shared by the web client, local dev API, and
+ * AWS Lambda so offline-queued actions always target the same server trip.
+ */
+export function buildSelectionTripId(input: {
+  origin: string;
+  interchange: string;
+  destination: string;
+  travelDate: string;
+  leg1TrainNumber: string;
+  leg2TrainNumber: string;
+}): string {
+  const normalize = (value: string) => value.trim().toUpperCase();
+  return `trip-${normalize(input.origin)}-${normalize(input.interchange)}-${normalize(
+    input.destination
+  )}-${input.travelDate.trim()}-${input.leg1TrainNumber.trim()}-${input.leg2TrainNumber.trim()}`;
+}
+
+/**
  * Validate and normalize a phone number to strict E.164 format (+[1-9]\d{7,14}).
  * Returns null if invalid.
  */
