@@ -1,15 +1,33 @@
 # TransferIQ Fog Mode — Implementation Roadmap (Trackable)
 
 > Living checklist for the Fog Mode work. Keep this file updated as work progresses.
-> 
+>
 > **How to use:** mark items `[x]` when done, `[~]` when in progress, `[ ]` when not started. Add short notes/PR/commit refs under items.
 
-## Status snapshot
-- **Last updated:** 2026-12-19
-- **Current phase:** P0-P5 local MVP complete; P4/P6 AWS path wired in code/CDK (unverified against live AWS); P7.1 ADR documented.
-- **Mode:** Local development first; AWS wiring after basic functionality is stable
+## Contents
 
-## Confirmed decisions
+- [Status Snapshot](#status-snapshot)
+- [Confirmed Decisions](#confirmed-decisions)
+- [Grounded Gaps](#grounded-gaps-current-repo)
+- [Target Architecture](#target-architecture-rules)
+- [Phases 0–7](#phase-0--foundations--contracts-local-dev-p0)
+- [Proposed API Contract](#proposed-api-contract-v1-draft)
+- [Data Model / Storage Notes](#data-model--storage-notes)
+- [Testing & Acceptance Checklist](#testing--acceptance-checklist)
+- [Risks / Notes](#risks--notes)
+- [Suggested Execution Order](#suggested-execution-order-mvp-slice)
+- [Decision Log](#decision-log)
+- [Progress Log](#progress-log)
+
+## Status Snapshot
+
+| Field | Value |
+| :--- | :--- |
+| **Last updated** | 2026-12-19 |
+| **Current phase** | P0–P5 local MVP complete; P4/P6 AWS path wired in code/CDK (unverified against live AWS); P7.1 ADR documented. |
+| **Mode** | Local development first; AWS wiring after basic functionality is stable |
+
+## Confirmed Decisions
 - [x] UI contains no business logic; backend computes; UI renders server-provided data (fully server-driven UI).
 - [x] No `frontend -> backend/*` direct imports; frontend uses HTTP API + cached server DTOs.
 - [x] Phone number stored ephemerally for the active trip only; deleted when trip ends.
@@ -19,7 +37,7 @@
 - [x] Trip ends by both: explicit end-trip action AND auto-expiry with a safety buffer.
 - [x] Local development first; AWS/SNS/Dynamo/EventBridge when basic functionality is set.
 
-## Grounded gaps (current repo)
+## Grounded Gaps (Current Repo)
 - [x] Frontend imports backend code and computes logic (`frontend/src/App.tsx`, `frontend/src/utils/route-gauge.ts`, `frontend/src/notifications/dynamic-alert-engine.ts`, `frontend/src/api/client.ts`). (fixed in MVP refactor)
 - [ ] Duplicate alert logic (backend `backend/notifications/policy.ts`/`dispatcher.ts` vs frontend dynamic alert engine/sender).
 - [~] Backend API exists but is not the UI source of truth (`backend/connection-engine/api-handler.ts`). (local server-driven API added: `backend/server/dev-api.ts`; AWS handler still legacy)
@@ -29,7 +47,7 @@
 - [~] No SMS/contact model, no opt-in endpoints, no per-user SMS send, no trip-complete/delete lifecycle. (local MVP added: opt-in/out/complete, ephemeral contact, mock SMS sender; AWS/SNS wiring pending)
 - [x] No local backend HTTP dev server entrypoint. (`backend/server/dev-api.ts`, `npm run dev:api`)
 
-## Target architecture (rules)
+## Target Architecture (Rules)
 - [ ] Frontend is render-only (HTTP + cached DTOs). Zero domain/eval/alert/gauge logic.
 - [ ] One server-side domain logic source of truth (risk/freshness/fallback/gauge/alert).
 - [ ] Services depend on interfaces (`TripStore`, `ObservationStore`, `ContactStore`, `EventBus`, `Notifier`, `Clock`) for local/AWS swap.
@@ -189,7 +207,7 @@
 
 ---
 
-## Proposed API contract (v1 draft)
+## Proposed API Contract (v1 draft)
 - [ ] `POST /api/trips` — create trip, returns TripPackViewModel
 - [ ] `GET /api/trips/{tripId}/pack` — server-computed pack (main UI render source)
 - [ ] `PATCH /api/trips/{tripId}/preferences` — update thresholds/transfer prefs (conflict-safe)
@@ -200,14 +218,14 @@
 - [ ] `(static) /data/*` — read-only timetable/catalog assets
 - [ ] (Later) `POST /api/webhooks/sms/inbound` — provider-authenticated inbound SMS
 
-## Data model / storage notes
+## Data Model / Storage Notes
 - [ ] `Trips`: +status, +expiresAtIso, +journeyStart/EndIso, +smsAlertsEnabled; no phone.
 - [ ] `TripContacts` (new): `pk=TRIP#{tripId}`, protected `phoneE164`, consent, status, ttlEpochSeconds; hard-delete on complete/expiry.
 - [ ] `AlertDeduplication`: keep; delete on trip end.
 - [ ] `TrainObservations`: shared; retain by TTL; not trip-PII.
 - [ ] Frontend local only: remembered phone (opt-in), cached last pack, completed-trip local copy.
 
-## Testing & acceptance checklist
+## Testing & Acceptance Checklist
 - [ ] Unit: evaluator freshness/slack/risk.
 - [ ] Unit: gauge phase handoff (leg1 complete -> leg2), stale-current handling.
 - [ ] Unit: expiry buffer calc (delay/same-day/overnight/early-end).
@@ -218,14 +236,14 @@
 - [ ] UI manual: no backend imports; offline shows cached pack only; toggle/remember/forget flows; end-trip deletes server records.
 - [ ] Security: grep logs/responses for phone number leakage; confirm deletion on complete/expiry.
 
-## Risks / notes
+## Risks / Notes
 - [ ] Offline + server-driven UI means no client recompute; mitigate with cached last pack + stale banner + SMS alerts.
 - [ ] SMS compliance: India DLT/sender ID/sandbox constraints (see docs); mock sender first.
 - [ ] DynamoDB TTL is eventual: explicit delete on complete/expiry; TTL is backstop.
 - [ ] Shared observations are not trip-scoped; delete only trip-scoped records.
 - [ ] Leg-2 trigger gap / fallback-task empty schedules must be fixed for reliable server alerts.
 
-## Suggested execution order (MVP slice)
+## Suggested Execution Order (MVP slice)
 - [ ] 1. P0.1-P0.3 (contracts + local API server + adapters)
 - [ ] 2. P1.1-P1.2 (leg handoff fix in server gauge model)
 - [ ] 3. P2.1-P2.3 (render-only frontend, remove imports)
@@ -234,11 +252,11 @@
 - [ ] 6. P6 (AWS/CDK/IAM/ops)
 - [ ] 7. P7 (inbound design/build later)
 
-## Decision log
+## Decision Log
 - 2026-12-19: Confirmed server-driven UI (no frontend business logic), ephemeral trip-scoped phone storage, outbound SMS on opt-in+policy trigger, inbound SMS deferred but designed for, trip end = explicit + auto-buffered expiry, local-first then AWS.
 
 
-## Progress log
+## Progress Log
 - 2026-12-19: Shared phone/masking/expiry helpers (`backend/domain/trip-lifecycle.ts`), fixed leg-2 evaluation bug in `evaluator-handler.ts`, added `STATIC_CATALOG_DIR` fallback loading, wired AWS `TripContactsTable`/SMS routes/direct SNS SMS in `api-handler.ts`, `dispatcher.ts`, and `infra/transferiq-stack.ts`, added `docs/adr-inbound-sms.md`, verified `npm run build` + `npm test` (38 pass) + `npm run simulate` + zero frontend->backend imports. Commits: f8b9a78, c75d7d1, d0a4ee7.
 - 2026-12-19: Added SMS policy-aligned local send path, dev observation endpoint, API integration tests, offline action queue, SNS adapter, leg2 GSI fix. Commits: f19f12c, 61720a5, d984660, 9dacf28, ed7b6bd, 7e55e56, 4faa6fb, 1dcc683, eaba184, f917971, d332746, 0089de6, 42bcb06.
 - 2026-12-19: Implemented local MVP vertical slice.

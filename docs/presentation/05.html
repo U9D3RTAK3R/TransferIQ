@@ -1,0 +1,895 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TransferIQ — Slide 05: Event Lifecycle & Pipeline</title>
+  <!-- Load Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Newsreader (Serif) & Inter (Sans) & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+
+  <style>
+    :root {
+      --bg-cream: #F7F6F0;
+      --surface: #FFFFFF;
+      --border: #E2DFD5;
+      --ink: #1E1D1A;
+      --ink-muted: #5C5A52;
+
+      /* TransferIQ Palette */
+      --blue: #3B7A9E;
+      --blue-bg: #EDF4F7;
+      --sage: #4A8B6F;
+      --sage-bg: #EEF5F1;
+      --violet: #7C5FA3;
+      --violet-bg: #F3EFF7;
+      --coral: #D16B54;
+      --coral-bg: #FCF1EE;
+      --amber: #B88933;
+      --amber-bg: #FBF6EA;
+      --charcoal: #2A2D2B;
+    }
+
+    body {
+      background-color: var(--bg-cream);
+      color: var(--ink);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-image: radial-gradient(rgba(30, 29, 26, 0.025) 1px, transparent 0);
+      background-size: 24px 24px;
+      margin: 0;
+      padding: 0;
+    }
+
+    .font-serif-display {
+      font-family: 'Newsreader', Georgia, serif;
+    }
+
+    .font-mono-code {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    }
+
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Scenario Preset Buttons */
+    .scenario-btn {
+      transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .scenario-btn:hover:not(.is-active) {
+      background-color: #EFECE4;
+      border-color: #C7C3B7;
+    }
+    .scenario-btn.is-active {
+      background-color: var(--ink);
+      color: #FFFFFF;
+      border-color: var(--ink);
+      box-shadow: 0 3px 10px -2px rgba(30, 29, 26, 0.25);
+    }
+
+    /* Pipeline Node Cards */
+    .pipe-node {
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-top-width: 4px;
+      border-radius: 12px;
+      transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+                  box-shadow 0.25s ease,
+                  border-color 0.25s ease,
+                  background-color 0.25s ease,
+                  opacity 0.25s ease;
+      cursor: pointer;
+    }
+    .pipe-node:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 8px 20px -8px rgba(30, 29, 26, 0.14);
+    }
+    .pipe-node.is-active {
+      transform: translateY(-3px);
+      box-shadow: 0 12px 26px -10px rgba(30, 29, 26, 0.20);
+      border-color: var(--node-color, #1E1D1A);
+    }
+    .pipe-node.is-passed {
+      opacity: 1;
+    }
+    .pipe-node.is-dimmed {
+      opacity: 0.55;
+    }
+    .pipe-node.is-error {
+      border-color: #C93B2B !important;
+      background-color: #FDF3F1 !important;
+      box-shadow: 0 0 0 3px rgba(201, 59, 43, 0.18);
+    }
+
+    /* Animated Connector Dashed Line */
+    @keyframes dash-flow {
+      to { stroke-dashoffset: -24; }
+    }
+    .dash-animated {
+      animation: dash-flow 0.9s linear infinite;
+    }
+
+    /* Moving Packet Dot */
+    .packet-dot {
+      transition: left 0.45s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease, background-color 0.25s ease;
+    }
+
+    /* Sub-flow Cards */
+    .sub-card {
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      border-top-width: 3px;
+      transition: all 0.25s ease;
+    }
+    .sub-card.is-highlighted {
+      box-shadow: 0 6px 16px -6px rgba(30, 29, 26, 0.16);
+      transform: translateY(-1px);
+    }
+
+    /* Inspector Tabs */
+    .insp-tab {
+      transition: all 0.2s ease;
+    }
+    .insp-tab.is-active {
+      background-color: #383D3A;
+      color: #FFFFFF;
+    }
+
+    /* Failure Strip Highlight */
+    .failure-strip {
+      transition: background-color 0.3s ease, box-shadow 0.3s ease, border-color 0.3s ease;
+    }
+    .failure-strip.is-alerting {
+      background-color: #38221F;
+      border-color: #C93B2B;
+      box-shadow: 0 0 0 2px rgba(201, 59, 43, 0.25);
+    }
+
+    /* X-Ray Waterfall Bar */
+    .xray-bar {
+      transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col justify-between px-4 py-5 sm:px-8 md:px-10 lg:px-14">
+
+  <!-- Main Container -->
+  <div class="w-full max-w-[1360px] mx-auto flex flex-col gap-5">
+
+    <!-- 1. HEADER & CHAIN NAVIGATION -->
+    <header class="flex flex-col gap-3">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3 text-[11px] sm:text-xs font-bold tracking-[0.14em] uppercase text-[#5C5A52]">
+          <span>05 / EVENT LIFECYCLE</span>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <nav aria-label="Presentation slides" class="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+            <a href="main.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-white text-[#3c3b36] hover:bg-[#efece4] transition-colors">Overview</a>
+            <a href="01.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-white text-[#3c3b36] hover:bg-[#efece4] transition-colors">01 Why</a>
+            <a href="02.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-white text-[#3c3b36] hover:bg-[#efece4] transition-colors">02 AWS</a>
+            <a href="03.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-white text-[#3c3b36] hover:bg-[#efece4] transition-colors">03 Risk</a>
+            <a href="04.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-white text-[#3c3b36] hover:bg-[#efece4] transition-colors">04 Offline</a>
+            <a href="05.html" aria-current="page" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#1e1d1a] bg-[#1e1d1a] text-white">05 Pipeline</a>
+          </nav>
+          <span class="hidden sm:inline text-[#C9C5B9] mx-0.5">|</span>
+          <span class="text-[11px] sm:text-xs font-bold tracking-[0.14em] uppercase text-[#5C5A52]">
+            TRANSFERIQ / 05
+          </span>
+        </div>
+      </div>
+
+      <div class="pt-0.5">
+        <h1 class="font-serif-display text-3xl sm:text-4xl lg:text-[44px] font-medium tracking-[-0.015em] leading-[1.12] text-[#1E1D1A]">
+          One train update becomes a traceable passenger decision
+        </h1>
+        <p class="mt-2 text-sm sm:text-base text-[#5C5A52]">
+          The backend is event-driven: ingest once, normalize once, evaluate affected trips, then orchestrate fallback and alert policy.
+        </p>
+      </div>
+
+      <div class="w-full h-px bg-[#E2DFD5]"></div>
+    </header>
+
+    <!-- 2. INTERACTIVE SCENARIO BAR & PLAYBACK CONTROLS -->
+    <section aria-label="Pipeline Scenario Presets" class="w-full rounded-2xl bg-white border border-[#E2DFD5] p-2.5 sm:p-3 shadow-sm flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+      <!-- 4 Scenario Buttons -->
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-1.5 flex-1">
+        <button type="button" data-scenario="delay" onclick="selectScenario('delay')" class="scenario-btn is-active px-3 py-2 rounded-xl border border-[#DEDAD0] bg-[#FCFBF8] text-xs font-semibold text-[#3C3B36] text-left sm:text-center">
+          1. Cascading Delay (+42m)
+        </button>
+        <button type="button" data-scenario="duplicate" onclick="selectScenario('duplicate')" class="scenario-btn px-3 py-2 rounded-xl border border-[#DEDAD0] bg-[#FCFBF8] text-xs font-semibold text-[#3C3B36] text-left sm:text-center">
+          2. Duplicate Poll (Suppressed)
+        </button>
+        <button type="button" data-scenario="stale" onclick="selectScenario('stale')" class="scenario-btn px-3 py-2 rounded-xl border border-[#DEDAD0] bg-[#FCFBF8] text-xs font-semibold text-[#3C3B36] text-left sm:text-center">
+          3. Stale Feed (&gt;20m old)
+        </button>
+        <button type="button" data-scenario="dlq" onclick="selectScenario('dlq')" class="scenario-btn px-3 py-2 rounded-xl border border-[#DEDAD0] bg-[#FCFBF8] text-xs font-semibold text-[#3C3B36] text-left sm:text-center">
+          4. Transient Error → DLQ
+        </button>
+      </div>
+
+      <!-- Playback Controls -->
+      <div class="flex items-center gap-2 shrink-0 border-t xl:border-t-0 xl:border-l border-[#ECE9E1] pt-2.5 xl:pt-0 xl:pl-3">
+        <button type="button" onclick="replayFlow()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4D0C5] bg-[#FCFBF8] text-xs font-semibold text-[#1E1D1A] hover:bg-[#EFECE4] transition-colors">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+          Replay Flow
+        </button>
+        <button type="button" onclick="stepForward()" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#D4D0C5] bg-[#FCFBF8] text-xs font-semibold text-[#1E1D1A] hover:bg-[#EFECE4] transition-colors">
+          Step
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
+        </button>
+        <button type="button" id="btnAutoPlay" onclick="toggleAutoPlay()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#3B7A9E] bg-[#3B7A9E] text-white text-xs font-semibold hover:bg-[#306787] transition-colors">
+          <span id="autoPlayDot" class="w-2 h-2 rounded-full bg-white/80"></span>
+          <span id="autoPlayLabel">Auto-Play: ON</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- 3. MAIN 6-NODE INTERACTIVE PIPELINE VISUALIZATION -->
+    <section aria-label="6-Stage Event Pipeline" class="relative w-full rounded-2xl bg-[#FCFBF8] border border-[#E2DFD5] px-4 py-5 sm:px-6 sm:py-6 shadow-sm">
+      <!-- Status Strip above Nodes -->
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <div class="flex items-center gap-2">
+          <span class="text-[11px] font-bold tracking-[0.12em] uppercase text-[#5C5A52]">
+            END-TO-END EVENT FLOW
+          </span>
+          <span id="pipelineStatusPill" class="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-[#EDF4F7] text-[#3B7A9E] border border-[#C7DCE7]">
+            Node 01 / 06 Active
+          </span>
+        </div>
+        <span class="text-[11px] text-[#76746B]">
+          Click any node to inspect its role
+        </span>
+      </div>
+
+      <!-- Connecting Animated Rail (Visible on lg+) -->
+      <div class="relative">
+        <div class="hidden lg:block absolute left-[8%] right-[8%] top-[52%] -translate-y-1/2 z-0 pointer-events-none">
+          <svg class="w-full h-6 overflow-visible" preserveAspectRatio="none">
+            <line x1="0" y1="12" x2="100%" y2="12" stroke="#D1CEC2" stroke-width="2.5" stroke-dasharray="6 6" class="dash-animated" />
+          </svg>
+          <!-- Glowing Moving Packet Dot -->
+          <div id="packetDot" class="packet-dot absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#3B7A9E] border-2 border-white shadow-md" style="left: 0%;"></div>
+        </div>
+
+        <!-- 6 Pipeline Node Cards -->
+        <div class="relative z-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-stretch">
+
+          <!-- 01 SCHEDULE -->
+          <button type="button" data-node="1" onclick="focusNode(1)" class="pipe-node is-active text-left p-4 flex flex-col justify-between" style="border-top-color: #D16B54; --node-color: #D16B54;">
+            <div>
+              <div class="text-[10px] font-extrabold tracking-[0.12em] uppercase text-[#D16B54] mb-1.5">
+                01 SCHEDULE
+              </div>
+              <h3 class="text-[14px] font-bold text-[#1E1D1A] leading-snug">
+                EventBridge Scheduler
+              </h3>
+              <p class="mt-1.5 text-[11.5px] text-[#5C5A52] leading-snug">
+                Periodic 2–5m refresh or demo replay trigger.
+              </p>
+            </div>
+            <div class="mt-3 pt-2 border-t border-[#F0EDE6] text-[10px] font-mono-code text-[#76746B]">
+              rate(3 minutes)
+            </div>
+          </button>
+
+          <!-- 02 ADAPT -->
+          <button type="button" data-node="2" onclick="focusNode(2)" class="pipe-node text-left p-4 flex flex-col justify-between" style="border-top-color: #3B7A9E; --node-color: #3B7A9E;">
+            <div>
+              <div class="text-[10px] font-extrabold tracking-[0.12em] uppercase text-[#3B7A9E] mb-1.5">
+                02 ADAPT
+              </div>
+              <h3 class="text-[14px] font-bold text-[#1E1D1A] leading-snug">
+                Ingestion Lambda
+              </h3>
+              <p class="mt-1.5 text-[11.5px] text-[#5C5A52] leading-snug">
+                Authorized / Demo adapters; normalize to <span class="font-mono-code text-[10.5px]">TrainObservation</span>.
+              </p>
+            </div>
+            <div class="mt-3 pt-2 border-t border-[#F0EDE6] text-[10px] font-mono-code text-[#76746B]">
+              adapter.normalize()
+            </div>
+          </button>
+
+          <!-- 03 PERSIST -->
+          <button type="button" data-node="3" onclick="focusNode(3)" class="pipe-node text-left p-4 flex flex-col justify-between" style="border-top-color: #4A8B6F; --node-color: #4A8B6F;">
+            <div>
+              <div class="text-[10px] font-extrabold tracking-[0.12em] uppercase text-[#4A8B6F] mb-1.5">
+                03 PERSIST
+              </div>
+              <h3 class="text-[14px] font-bold text-[#1E1D1A] leading-snug">
+                DynamoDB
+              </h3>
+              <p class="mt-1.5 text-[11.5px] text-[#5C5A52] leading-snug">
+                <span class="font-mono-code text-[10.5px]">TrainObservations</span> + provider &amp; timestamp provenance.
+              </p>
+            </div>
+            <div class="mt-3 pt-2 border-t border-[#F0EDE6] text-[10px] font-mono-code text-[#76746B]">
+              PK: TRAIN#12301
+            </div>
+          </button>
+
+          <!-- 04 ROUTE -->
+          <button type="button" data-node="4" onclick="focusNode(4)" class="pipe-node text-left p-4 flex flex-col justify-between" style="border-top-color: #D16B54; --node-color: #D16B54;">
+            <div>
+              <div class="text-[10px] font-extrabold tracking-[0.12em] uppercase text-[#D16B54] mb-1.5">
+                04 ROUTE
+              </div>
+              <h3 class="text-[14px] font-bold text-[#1E1D1A] leading-snug">
+                EventBridge → SQS
+              </h3>
+              <p class="mt-1.5 text-[11.5px] text-[#5C5A52] leading-snug">
+                <span class="font-mono-code text-[10.5px]">TrainStatusUpdated</span> queue + DLQ branch.
+              </p>
+            </div>
+            <div class="mt-3 pt-2 border-t border-[#F0EDE6] flex items-center justify-between text-[10px] font-mono-code text-[#76746B]">
+              <span>sqs-eval-q</span>
+              <span id="dlqMiniTag" class="px-1.5 py-0.5 rounded bg-[#F1EFE9] text-[#5C5A52]">DLQ: 0</span>
+            </div>
+          </button>
+
+          <!-- 05 EVALUATE -->
+          <button type="button" data-node="5" onclick="focusNode(5)" class="pipe-node text-left p-4 flex flex-col justify-between" style="border-top-color: #7C5FA3; --node-color: #7C5FA3;">
+            <div>
+              <div class="text-[10px] font-extrabold tracking-[0.12em] uppercase text-[#7C5FA3] mb-1.5">
+                05 EVALUATE
+              </div>
+              <h3 class="text-[14px] font-bold text-[#1E1D1A] leading-snug">
+                Evaluator Lambda
+              </h3>
+              <p class="mt-1.5 text-[11.5px] text-[#5C5A52] leading-snug">
+                Freshness → arrival interval → conservative slack.
+              </p>
+            </div>
+            <div class="mt-3 pt-2 border-t border-[#F0EDE6] text-[10px] font-mono-code text-[#7C5FA3] font-semibold" id="evalNodeTag">
+              slack: -12 min
+            </div>
+          </button>
+
+          <!-- 06 ORCHESTRATE -->
+          <button type="button" data-node="6" onclick="focusNode(6)" class="pipe-node text-left p-4 flex flex-col justify-between" style="border-top-color: #D16B54; --node-color: #D16B54;">
+            <div>
+              <div class="text-[10px] font-extrabold tracking-[0.12em] uppercase text-[#D16B54] mb-1.5">
+                06 ORCHESTRATE
+              </div>
+              <h3 class="text-[14px] font-bold text-[#1E1D1A] leading-snug">
+                Step Functions
+              </h3>
+              <p class="mt-1.5 text-[11.5px] text-[#5C5A52] leading-snug">
+                Fallback search + alert policy with Retry/Catch.
+              </p>
+            </div>
+            <div class="mt-3 pt-2 border-t border-[#F0EDE6] text-[10px] font-mono-code font-semibold text-[#D16B54]" id="orchNodeTag">
+              SNS: DISPATCHED
+            </div>
+          </button>
+
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. DYNAMIC LOWER WORKSPACE (2-Column Split Grid) -->
+    <main class="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
+
+      <!-- LEFT COLUMN: Inside the Evaluator & Step Functions -->
+      <section class="rounded-2xl bg-white border border-[#E2DFD5] p-5 shadow-sm flex flex-col justify-between gap-4">
+        <div>
+          <div class="flex items-center justify-between gap-2 mb-3">
+            <span class="text-[11px] font-extrabold tracking-[0.12em] uppercase text-[#5C5A52]">
+              Inside the Evaluator &amp; Step Functions
+            </span>
+            <span id="scenarioSummaryBadge" class="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-[#FCF1EE] text-[#B54631] border border-[#ECC2B8]">
+              MISSED_LIKELY
+            </span>
+          </div>
+
+          <!-- 3-Step Visual Pipeline inside the Evaluator -->
+          <div class="rounded-xl bg-[#F3EFF7]/75 border border-[#DDD3EA] p-3.5">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-[#66468C] mb-2.5">
+              Evaluator Lambda (05) Internal Steps
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11.5px]">
+              <div class="rounded-lg bg-white border border-[#E5DDF0] p-2.5">
+                <div class="font-bold text-[#1E1D1A]">1. Load Context</div>
+                <div class="text-[#5C5A52] text-[11px] mt-0.5">Active Trips + latest official observations.</div>
+              </div>
+              <div class="rounded-lg bg-white border border-[#E5DDF0] p-2.5">
+                <div class="font-bold text-[#1E1D1A]">2. Freshness Policy</div>
+                <div id="evalStep2Text" class="text-[#4A8B6F] font-semibold text-[11px] mt-0.5">Age 2m ≤ 20m → live/verified</div>
+              </div>
+              <div class="rounded-lg bg-white border border-[#E5DDF0] p-2.5">
+                <div class="font-bold text-[#1E1D1A]">3. Store Snapshot</div>
+                <div id="evalStep3Text" class="text-[#C93B2B] font-semibold text-[11px] mt-0.5 tabular-nums">Slack -12m → escalate</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step Functions 3-Card Sub-Flow -->
+        <div class="flex flex-col gap-2">
+          <div class="text-[10px] font-bold uppercase tracking-wider text-[#5C5A52]">
+            Step Functions (06) Sub-Flow
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-stretch">
+            <!-- Fallback Search -->
+            <div id="subFallback" class="sub-card bg-[#EDF4F7] p-3.5" style="border-top-color: #3B7A9E;">
+              <div class="text-[10px] font-extrabold tracking-wider uppercase text-[#3B7A9E]">Fallback Search</div>
+              <p id="subFallbackText" class="mt-1.5 text-[11.5px] text-[#2F4654] leading-snug">
+                Reads S3 versioned timetable; finds <strong>Train 12953</strong> at <strong>16:10</strong>.
+              </p>
+            </div>
+
+            <!-- Alert Policy -->
+            <div id="subPolicy" class="sub-card bg-[#EEF5F1] p-3.5" style="border-top-color: #4A8B6F;">
+              <div class="text-[10px] font-extrabold tracking-wider uppercase text-[#4A8B6F]">Alert Policy</div>
+              <p id="subPolicyText" class="mt-1.5 text-[11.5px] text-[#2C4A3C] leading-snug">
+                Threshold passed, quiet hours clear, no duplicate in <span class="font-mono-code text-[10px]">AlertDeduplication</span>.
+              </p>
+            </div>
+
+            <!-- Delivery -->
+            <div id="subDelivery" class="sub-card bg-[#FCF1EE] p-3.5" style="border-top-color: #D16B54;">
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-[10px] font-extrabold tracking-wider uppercase text-[#D16B54]">Delivery</span>
+                <span id="deliveryStatusBadge" class="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-[#D16B54] text-white">SENT</span>
+              </div>
+              <p id="subDeliveryText" class="mt-1.5 text-[11.5px] text-[#59332A] leading-snug">
+                Published to <strong>Amazon SNS</strong> → Push / Email / SMS channels.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: Live Event & Trace Inspector -->
+      <section class="rounded-2xl bg-[#2A2D2B] text-[#EAECE9] border border-[#3B403D] shadow-sm overflow-hidden flex flex-col">
+        <!-- Inspector Header + Tabs -->
+        <div class="px-4 py-3 bg-[#222523] border-b border-[#3B403D] flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full bg-[#4A8B6F]" id="inspLiveDot"></span>
+            <span class="text-[11px] font-bold tracking-[0.12em] uppercase text-[#D6DBD7]">
+              Live Event &amp; Trace Inspector
+            </span>
+          </div>
+
+          <div class="flex items-center gap-1 bg-[#1B1D1C] p-1 rounded-lg border border-[#353936]">
+            <button type="button" data-tab="json" onclick="setTab('json')" class="insp-tab is-active px-2.5 py-1 rounded text-[10.5px] font-semibold text-[#B4BDB8]">
+              Event JSON
+            </button>
+            <button type="button" data-tab="alert" onclick="setTab('alert')" class="insp-tab px-2.5 py-1 rounded text-[10.5px] font-semibold text-[#B4BDB8]">
+              Alert Payload
+            </button>
+            <button type="button" data-tab="xray" onclick="setTab('xray')" class="insp-tab px-2.5 py-1 rounded text-[10.5px] font-semibold text-[#B4BDB8]">
+              X-Ray Trace
+            </button>
+          </div>
+        </div>
+
+        <!-- Tab Content Panels -->
+        <div class="p-4 sm:p-5 flex-1 flex flex-col justify-between">
+          <!-- Tab 1: Event JSON -->
+          <div id="tabJson" class="block">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-[#909994] mb-2">
+              EventBridge • detail-type: "TrainStatusUpdated"
+            </div>
+            <pre id="eventJsonContent" class="font-mono-code text-[11.5px] leading-[1.6] text-[#DCE3DF] bg-[#1C1F1D] border border-[#353A37] rounded-xl p-3.5 overflow-x-auto"></pre>
+          </div>
+
+          <!-- Tab 2: Alert Payload -->
+          <div id="tabAlert" class="hidden">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-[#909994] mb-2">
+              Explainable Passenger Advisory (SNS Message)
+            </div>
+            <div id="alertPayloadBox" class="rounded-xl bg-[#1C1F1D] border border-[#353A37] p-4 text-[12.5px] leading-relaxed text-[#E7ECE9]"></div>
+          </div>
+
+          <!-- Tab 3: X-Ray Trace Waterfall -->
+          <div id="tabXray" class="hidden">
+            <div class="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#909994] mb-3">
+              <span>End-to-End Trace Waterfall</span>
+              <span id="xrayTotalLabel" class="font-mono-code text-[#8CE0B5]">Total: 612 ms</span>
+            </div>
+            <div id="xrayWaterfall" class="flex flex-col gap-2.5 font-mono-code text-[11px]"></div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- 5. BOTTOM FAILURE PATH & OBSERVABILITY STRIP -->
+    <section id="failureStrip" class="failure-strip rounded-2xl bg-[#2A2D2B] border border-[#3B403D] text-[#EAECE9] px-5 py-4 shadow-sm">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div class="flex items-center gap-2 shrink-0">
+          <span id="failStripDot" class="w-2.5 h-2.5 rounded-full bg-[#B88933]"></span>
+          <span class="text-[10.5px] font-extrabold tracking-[0.14em] uppercase text-[#C7CFCB]">
+            FAILURE PATH &amp; OBSERVABILITY
+          </span>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 lg:gap-6 text-[12.5px] font-medium flex-1 lg:ml-6">
+          <div class="flex items-center gap-2" id="failPillar1">
+            <span class="text-[#B88933] font-bold">1.</span>
+            <span>Transient failure → <strong>bounded retry</strong></span>
+          </div>
+          <div class="flex items-center gap-2" id="failPillar2">
+            <span class="text-[#D16B54] font-bold">2.</span>
+            <span>Retries exhausted → <strong>SQS Dead-Letter Queue</strong></span>
+          </div>
+          <div class="flex items-center gap-2" id="failPillar3">
+            <span class="text-[#4A8B6F] font-bold">3.</span>
+            <span><strong>CloudWatch</strong> metrics / alarms + <strong>X-Ray</strong> trace</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. FOOTER -->
+    <footer class="pt-1 flex flex-col gap-3">
+      <div class="w-full h-px bg-[#E2DFD5]"></div>
+      <div class="flex flex-col sm:flex-row items-center justify-between gap-3">
+        <span class="text-[10.5px] font-semibold tracking-[0.11em] uppercase text-[#5C5A52] text-center sm:text-left">
+          EXPLAINABLE ALERTS • INCLUDE WHY IT FIRED, DATA SOURCE / AGE, TRANSFER SLACK, FALLBACK STATUS AND ADVISORY NOTE
+        </span>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <a href="04.html" class="px-3.5 py-2 rounded-xl border border-[#D8D4C8] bg-white text-xs font-bold text-[#1E1D1A] hover:bg-[#EFECE4] transition-colors">
+            ← Prev: Slide 04
+          </a>
+          <a href="main.html" class="px-3.5 py-2 rounded-xl bg-[#1E1D1A] text-white text-xs font-bold hover:bg-[#353430] transition-colors shadow-sm">
+            All slides →
+          </a>
+        </div>
+      </div>
+    </footer>
+
+  </div>
+
+  <!-- Interactive Pipeline Simulation Script -->
+  <script>
+    const SCENARIOS = {
+      delay: {
+        name: 'Cascading Delay (+42m)',
+        badge: 'MISSED_LIKELY',
+        badgeClass: 'bg-[#FCF1EE] text-[#B54631] border border-[#ECC2B8]',
+        evalTag: 'slack: -12 min',
+        orchTag: 'SNS: DISPATCHED',
+        dlqTag: 'DLQ: 0',
+        step2: 'Age 2m ≤ 20m → live/verified',
+        step2Class: 'text-[#4A8B6F] font-semibold text-[11px] mt-0.5',
+        step3: 'Slack -12m → escalate',
+        step3Class: 'text-[#C93B2B] font-semibold text-[11px] mt-0.5 tabular-nums',
+        fallbackText: 'Reads S3 versioned timetable; finds <strong>Train 12953</strong> at <strong>16:10</strong>.',
+        policyText: 'Threshold passed, quiet hours clear, no duplicate in <span class="font-mono-code text-[10px]">AlertDeduplication</span>.',
+        deliveryBadge: 'SENT',
+        deliveryBadgeClass: 'px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-[#D16B54] text-white',
+        deliveryText: 'Published to <strong>Amazon SNS</strong> → Push / Email / SMS channels.',
+        isError: false,
+        json: `{
+  "detail-type": "TrainStatusUpdated",
+  "source": "transferiq.ingestion",
+  "detail": {
+    "trainNumber": "12301",
+    "travelDate": "2026-12-20",
+    "provider": "demo_ntes_fixture",
+    "dataState": "live/verified",
+    "delayMinutes": 42,
+    "observationTime": "2026-12-20T10:15:00Z",
+    "retrievalTime": "2026-12-20T10:15:04Z"
+  }
+}`,
+        alertHtml: `<div class="text-[#F09986] font-bold text-xs uppercase tracking-wider mb-1.5">● ADVISORY ALERT DISPATCHED (SNS)</div>
+        <p>"Train <strong>12301</strong> is delayed <strong>+42 min</strong> (Source: Demo/NTES at 10:15 IST, state: <code class="text-[#8CE0B5]">live/verified</code>). Predicted interchange arrival <strong>14:22–14:37</strong> vs Train 12951 departure 14:45 with 20 min estimated transfer time → conservative slack is <strong class="text-[#F09986]">-12 min (MISSED_LIKELY)</strong>."</p>
+        <p class="mt-2.5 text-[#A8C8D9]">Fallback: <strong>Train 12953</strong> departs at <strong>16:10</strong> (timetable-verified; live status unavailable).</p>
+        <p class="mt-2 text-[11px] text-[#909994] italic">Note: Warnings are advisory and never guarantee a connection.</p>`,
+        xrayTotal: '612 ms',
+        xray: [
+          { name: 'Ingestion Lambda', ms: 145, pct: 24, color: '#3B7A9E' },
+          { name: 'DynamoDB PutItem', ms: 38, pct: 7, color: '#4A8B6F' },
+          { name: 'EventBridge → SQS', ms: 64, pct: 11, color: '#D16B54' },
+          { name: 'Evaluator Lambda', ms: 112, pct: 18, color: '#7C5FA3' },
+          { name: 'Step Functions', ms: 188, pct: 30, color: '#D16B54' },
+          { name: 'Amazon SNS Publish', ms: 65, pct: 10, color: '#4A8B6F' }
+        ]
+      },
+      duplicate: {
+        name: 'Duplicate Poll (Suppressed)',
+        badge: 'SUPPRESSED (COOLDOWN)',
+        badgeClass: 'bg-[#EEF5F1] text-[#2F664E] border border-[#BFD9CB]',
+        evalTag: 'slack: -12 min',
+        orchTag: 'SNS: SUPPRESSED',
+        dlqTag: 'DLQ: 0',
+        step2: 'Age 1m ≤ 20m → live/verified',
+        step2Class: 'text-[#4A8B6F] font-semibold text-[11px] mt-0.5',
+        step3: 'Same delay (+42m) as 5m ago',
+        step3Class: 'text-[#7C5FA3] font-semibold text-[11px] mt-0.5 tabular-nums',
+        fallbackText: 'Skipped (cached fallback Train 12953 already attached).',
+        policyText: 'DynamoDB <span class="font-mono-code text-[10px]">AlertDeduplication</span> match within <strong>30m cooldown</strong>.',
+        deliveryBadge: 'SUPPRESSED',
+        deliveryBadgeClass: 'px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-[#4A8B6F] text-white',
+        deliveryText: 'SNS publish <strong>suppressed</strong>. Reason logged to CloudWatch.',
+        isError: false,
+        json: `{
+  "detail-type": "TrainStatusUpdated",
+  "source": "transferiq.ingestion",
+  "detail": {
+    "trainNumber": "12301",
+    "delayMinutes": 42,
+    "previousAlertDelay": 42,
+    "observationTime": "2026-12-20T10:20:00Z",
+    "dedupCheck": {
+      "table": "AlertDeduplication",
+      "cooldownRemainingMins": 25,
+      "suppressed": true
+    }
+  }
+}`,
+        alertHtml: `<div class="text-[#8CE0B5] font-bold text-xs uppercase tracking-wider mb-1.5">✓ ALERT SUPPRESSED — NO DUPLICATE SENT</div>
+        <p>Passenger was already notified at <strong>10:15 IST</strong> for risk tier <code>MISSED_LIKELY</code> (+42m delay).</p>
+        <p class="mt-2 text-[#B8C2BD]">Policy rule: Suppress repeat alerts within the 30-minute cooldown window unless delay worsens by &ge;15 minutes.</p>`,
+        xrayTotal: '324 ms',
+        xray: [
+          { name: 'Ingestion Lambda', ms: 130, pct: 40, color: '#3B7A9E' },
+          { name: 'DynamoDB PutItem', ms: 34, pct: 10, color: '#4A8B6F' },
+          { name: 'EventBridge → SQS', ms: 58, pct: 18, color: '#D16B54' },
+          { name: 'Evaluator Lambda', ms: 74, pct: 23, color: '#7C5FA3' },
+          { name: 'Dedup Check (Stop)', ms: 28, pct: 9, color: '#4A8B6F' }
+        ]
+      },
+      stale: {
+        name: 'Stale Feed (>20m old)',
+        badge: 'STALE / WIDENED',
+        badgeClass: 'bg-[#FBF6EA] text-[#8E6823] border border-[#E6D09E]',
+        evalTag: 'margin: ±18 min',
+        orchTag: 'SNS: STALE WARNING',
+        dlqTag: 'DLQ: 0',
+        step2: 'Age 26m > 20m → delayed/stale',
+        step2Class: 'text-[#B88933] font-semibold text-[11px] mt-0.5',
+        step3: 'Uncertainty widened +13m',
+        step3Class: 'text-[#B88933] font-semibold text-[11px] mt-0.5 tabular-nums',
+        fallbackText: 'Marks fallback Train 12953 as <em>schedule-only (no live feed)</em>.',
+        policyText: 'Passes threshold due to widened conservative slack; attaches stale disclaimer.',
+        deliveryBadge: 'STALE ALERT',
+        deliveryBadgeClass: 'px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-[#B88933] text-white',
+        deliveryText: 'SNS sends advisory labeled <strong>schedule/stale-based</strong>.',
+        isError: false,
+        json: `{
+  "detail-type": "TrainStatusUpdated",
+  "source": "transferiq.ingestion",
+  "detail": {
+    "trainNumber": "12301",
+    "dataState": "delayed/stale",
+    "observationAgeMinutes": 26,
+    "freshnessWindowMinutes": 20,
+    "widenedUncertaintyMargin": 18,
+    "fallbackMode": "timetable-only"
+  }
+}`,
+        alertHtml: `<div class="text-[#F0D088] font-bold text-xs uppercase tracking-wider mb-1.5">△ SCHEDULE / STALE-BASED ADVISORY</div>
+        <p>"Live railway feed for Train <strong>12301</strong> has not updated for <strong>26 minutes</strong> (state: <code class="text-[#F0D088]">delayed/stale</code>). Uncertainty margin has been widened automatically."</p>
+        <p class="mt-2 text-[#C4C9C5]">This alert is based on last-known status + scheduled timetable—not confirmed live movement.</p>`,
+        xrayTotal: '580 ms',
+        xray: [
+          { name: 'Ingestion Lambda', ms: 160, pct: 28, color: '#B88933' },
+          { name: 'DynamoDB PutItem', ms: 40, pct: 7, color: '#4A8B6F' },
+          { name: 'EventBridge → SQS', ms: 62, pct: 11, color: '#D16B54' },
+          { name: 'Evaluator (Stale)', ms: 118, pct: 20, color: '#7C5FA3' },
+          { name: 'Step Functions', ms: 140, pct: 24, color: '#B88933' },
+          { name: 'SNS Stale Advisory', ms: 60, pct: 10, color: '#D16B54' }
+        ]
+      },
+      dlq: {
+        name: 'Transient Error → DLQ',
+        badge: 'DLQ ROUTED',
+        badgeClass: 'bg-[#FCECEB] text-[#B53324] border border-[#EAB3AD]',
+        evalTag: 'RETRY 3/3 FAILED',
+        orchTag: 'HALTED (ALARM)',
+        dlqTag: 'DLQ: 1',
+        step2: 'Upstream feed timeout (504)',
+        step2Class: 'text-[#C93B2B] font-semibold text-[11px] mt-0.5',
+        step3: 'Routed to SQS DLQ safely',
+        step3Class: 'text-[#C93B2B] font-semibold text-[11px] mt-0.5 tabular-nums',
+        fallbackText: 'Not invoked; message preserved in DLQ for safe replay.',
+        policyText: 'Bounded retries exhausted (1/3 → 2/3 → 3/3 with backoff).',
+        deliveryBadge: 'ALARM',
+        deliveryBadgeClass: 'px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-[#C93B2B] text-white',
+        deliveryText: '<strong>CloudWatch Alarm</strong> fired for engineering team.',
+        isError: true,
+        json: `{
+  "error": "ProviderTimeoutError",
+  "stage": "04_ROUTE / SQS -> Evaluator",
+  "retryAttempts": 3,
+  "maxRetries": 3,
+  "backoff": "exponential",
+  "dlqDestination": "arn:aws:sqs:transferiq-eval-dlq",
+  "cloudWatchAlarm": "SQS_DLQ_VisibleMessages > 0"
+}`,
+        alertHtml: `<div class="text-[#F09986] font-bold text-xs uppercase tracking-wider mb-1.5">✕ NO PASSENGER ALERT — DLQ ALARM TRIGGERED</div>
+        <p>The event hit a transient timeout and failed bounded retries (1/3, 2/3, 3/3).</p>
+        <p class="mt-2 text-[#D4BEBA]">Message was routed safely to <strong>SQS Dead-Letter Queue</strong> so zero updates are dropped silently. CloudWatch Alarm alerted on-call engineering.</p>`,
+        xrayTotal: '4,820 ms (retries)',
+        xray: [
+          { name: 'Ingestion Lambda', ms: 180, pct: 8, color: '#3B7A9E' },
+          { name: 'Retry 1/3 (Backoff)', ms: 900, pct: 20, color: '#B88933' },
+          { name: 'Retry 2/3 (Backoff)', ms: 1400, pct: 28, color: '#B88933' },
+          { name: 'Retry 3/3 (Timeout)', ms: 2100, pct: 36, color: '#C93B2B' },
+          { name: 'Route → SQS DLQ', ms: 240, pct: 8, color: '#C93B2B' }
+        ]
+      }
+    };
+
+    let currentScenario = 'delay';
+    let activeNode = 1;
+    let activeTab = 'json';
+    let autoPlay = true;
+    let timer = null;
+
+    function selectScenario(key) {
+      currentScenario = key;
+      document.querySelectorAll('.scenario-btn').forEach(btn => {
+        btn.classList.toggle('is-active', btn.dataset.scenario === key);
+      });
+      activeNode = 1;
+      renderAll();
+      if (autoPlay) startTimer();
+    }
+
+    function focusNode(n) {
+      activeNode = n;
+      renderNodes();
+    }
+
+    function stepForward() {
+      const maxNode = currentScenario === 'dlq' ? 4 : 6;
+      activeNode = activeNode >= maxNode ? 1 : activeNode + 1;
+      renderNodes();
+    }
+
+    function replayFlow() {
+      activeNode = 1;
+      renderNodes();
+      if (!autoPlay) {
+        autoPlay = true;
+        updateAutoPlayBtn();
+      }
+      startTimer();
+    }
+
+    function toggleAutoPlay() {
+      autoPlay = !autoPlay;
+      updateAutoPlayBtn();
+      if (autoPlay) {
+        startTimer();
+      } else {
+        clearInterval(timer);
+        timer = null;
+      }
+    }
+
+    function updateAutoPlayBtn() {
+      document.getElementById('autoPlayLabel').textContent = autoPlay ? 'Auto-Play: ON' : 'Auto-Play: OFF';
+      document.getElementById('autoPlayDot').className = autoPlay ? 'w-2 h-2 rounded-full bg-white animate-pulse' : 'w-2 h-2 rounded-full bg-white/40';
+    }
+
+    function startTimer() {
+      clearInterval(timer);
+      timer = setInterval(() => {
+        stepForward();
+      }, 1600);
+    }
+
+    function setTab(tab) {
+      activeTab = tab;
+      document.querySelectorAll('.insp-tab').forEach(btn => {
+        btn.classList.toggle('is-active', btn.dataset.tab === tab);
+      });
+      document.getElementById('tabJson').classList.toggle('hidden', tab !== 'json');
+      document.getElementById('tabAlert').classList.toggle('hidden', tab !== 'alert');
+      document.getElementById('tabXray').classList.toggle('hidden', tab !== 'xray');
+    }
+
+    function renderNodes() {
+      const sc = SCENARIOS[currentScenario];
+      const maxNode = currentScenario === 'dlq' ? 4 : 6;
+      const dotPositions = [0, 8, 25, 42, 58, 75, 92]; // % along rail
+
+      const packet = document.getElementById('packetDot');
+      packet.style.left = `${dotPositions[activeNode]}%`;
+      packet.style.backgroundColor = (currentScenario === 'dlq' && activeNode === 4) ? '#C93B2B' : '#3B7A9E';
+
+      const pill = document.getElementById('pipelineStatusPill');
+      if (currentScenario === 'dlq' && activeNode === 4) {
+        pill.textContent = 'Node 04 / DLQ Triggered';
+        pill.className = 'px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-[#FCECEB] text-[#B53324] border border-[#EAB3AD]';
+      } else {
+        pill.textContent = `Node 0${activeNode} / 06 Active`;
+        pill.className = 'px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-[#EDF4F7] text-[#3B7A9E] border border-[#C7DCE7]';
+      }
+
+      document.querySelectorAll('.pipe-node').forEach(node => {
+        const n = Number(node.dataset.node);
+        node.classList.remove('is-active', 'is-passed', 'is-dimmed', 'is-error');
+        if (currentScenario === 'dlq' && n === 4 && activeNode === 4) {
+          node.classList.add('is-error', 'is-active');
+        } else if (n === activeNode) {
+          node.classList.add('is-active');
+        } else if (n < activeNode && n <= maxNode) {
+          node.classList.add('is-passed');
+        } else {
+          node.classList.add('is-dimmed');
+        }
+      });
+    }
+
+    function renderAll() {
+      const sc = SCENARIOS[currentScenario];
+
+      // Node labels
+      document.getElementById('evalNodeTag').textContent = sc.evalTag;
+      document.getElementById('orchNodeTag').textContent = sc.orchTag;
+      const dlqTag = document.getElementById('dlqMiniTag');
+      dlqTag.textContent = sc.dlqTag;
+      dlqTag.className = sc.isError
+        ? 'px-1.5 py-0.5 rounded bg-[#FCECEB] text-[#C93B2B] font-bold'
+        : 'px-1.5 py-0.5 rounded bg-[#F1EFE9] text-[#5C5A52]';
+
+      // Evaluator & Step Functions
+      const badge = document.getElementById('scenarioSummaryBadge');
+      badge.textContent = sc.badge;
+      badge.className = `px-2.5 py-0.5 rounded-full text-[10.5px] font-bold ${sc.badgeClass}`;
+
+      const s2 = document.getElementById('evalStep2Text');
+      s2.textContent = sc.step2;
+      s2.className = sc.step2Class;
+
+      const s3 = document.getElementById('evalStep3Text');
+      s3.textContent = sc.step3;
+      s3.className = sc.step3Class;
+
+      document.getElementById('subFallbackText').innerHTML = sc.fallbackText;
+      document.getElementById('subPolicyText').innerHTML = sc.policyText;
+      const dBadge = document.getElementById('deliveryStatusBadge');
+      dBadge.textContent = sc.deliveryBadge;
+      dBadge.className = sc.deliveryBadgeClass;
+      document.getElementById('subDeliveryText').innerHTML = sc.deliveryText;
+
+      // Inspector Content
+      document.getElementById('eventJsonContent').textContent = sc.json;
+      document.getElementById('alertPayloadBox').innerHTML = sc.alertHtml;
+      document.getElementById('xrayTotalLabel').textContent = `Total: ${sc.xrayTotal}`;
+      document.getElementById('inspLiveDot').className = sc.isError
+        ? 'w-2.5 h-2.5 rounded-full bg-[#C93B2B] animate-pulse'
+        : 'w-2.5 h-2.5 rounded-full bg-[#4A8B6F]';
+
+      const wf = document.getElementById('xrayWaterfall');
+      wf.innerHTML = sc.xray.map(row => `
+        <div class="grid grid-cols-[140px_1fr_54px] items-center gap-2.5">
+          <span class="text-[#C7CFCB] truncate">${row.name}</span>
+          <div class="h-3 rounded-full bg-[#1B1D1C] border border-[#353936] overflow-hidden">
+            <div class="xray-bar h-full rounded-full" style="width: ${row.pct}%; background-color: ${row.color};"></div>
+          </div>
+          <span class="text-right text-[#9AA6A0] tabular-nums">${row.ms}ms</span>
+        </div>
+      `).join('');
+
+      // Bottom Failure Strip
+      const fStrip = document.getElementById('failureStrip');
+      fStrip.classList.toggle('is-alerting', sc.isError);
+      document.getElementById('failStripDot').className = sc.isError
+        ? 'w-2.5 h-2.5 rounded-full bg-[#C93B2B] animate-pulse'
+        : 'w-2.5 h-2.5 rounded-full bg-[#B88933]';
+
+      renderNodes();
+    }
+
+    window.onload = function () {
+      renderAll();
+      updateAutoPlayBtn();
+      startTimer();
+    };
+  </script>
+</body>
+</html>

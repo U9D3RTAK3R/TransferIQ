@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TransferIQ — Presentation Overview</title>
+  <!-- Load Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Newsreader (serif display) & Inter (crisp sans-serif) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+
+  <style>
+    :root {
+      --bg-paper: #f6f4ef;
+      --surface-card: #fcfbf8;
+      --ink-primary: #1f2421;
+      --ink-secondary: #4e5651;
+      --ink-muted: #767d78;
+      --border-subtle: #dedad0;
+      --blue: #4a8db7;
+      --green: #4f9d7a;
+      --purple: #8e6bb8;
+      --coral: #d96b52;
+    }
+
+    body {
+      background-color: var(--bg-paper);
+      color: var(--ink-primary);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-image: radial-gradient(rgba(31, 36, 33, 0.03) 1px, transparent 0);
+      background-size: 24px 24px;
+      margin: 0;
+      padding: 0;
+    }
+
+    .font-serif-display {
+      font-family: 'Newsreader', Georgia, serif;
+    }
+
+    .slide-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      border-radius: 14px;
+      border: 1px solid rgba(31, 36, 33, 0.09);
+      border-top-width: 4px;
+      background-color: var(--surface-card);
+      transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+                  box-shadow 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+                  border-color 0.25s ease;
+    }
+
+    .slide-card:hover {
+      transform: translateY(-3px);
+      box-shadow: 0 14px 28px -12px rgba(31, 36, 33, 0.22);
+    }
+
+    .slide-card[data-accent="blue"] { border-top-color: var(--blue); }
+    .slide-card[data-accent="green"] { border-top-color: var(--green); }
+    .slide-card[data-accent="purple"] { border-top-color: var(--purple); }
+    .slide-card[data-accent="coral"] { border-top-color: var(--coral); }
+    .slide-card[data-accent="ink"] { border-top-color: var(--ink-primary); }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col justify-between px-4 py-6 sm:px-8 md:px-12 lg:px-16">
+  <div class="w-full max-w-[1240px] mx-auto flex flex-col gap-7">
+
+    <!-- Header -->
+    <header class="flex flex-col gap-3">
+      <div class="flex flex-wrap items-center justify-between gap-3 text-[11px] sm:text-xs font-semibold tracking-[0.14em] uppercase text-[#5c635e]">
+        <span>TRANSFERIQ / PRESENTATION OVERVIEW</span>
+        <span>5 SLIDES</span>
+      </div>
+
+      <div class="pt-1">
+        <h1 class="font-serif-display text-3xl sm:text-4xl lg:text-[48px] font-medium tracking-[-0.015em] leading-[1.1] text-[#1f2421]">
+          TransferIQ (Fog Mode) — Presentation Deck
+        </h1>
+        <p class="mt-2.5 text-sm sm:text-base lg:text-[17px] text-[#4e5651] max-w-3xl">
+          Train-connection risk alerts with resilient, offline journey information. Jump into any interactive slide below, or step through the deck in order.
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 pt-1">
+        <a href="01.html" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#1f2421] text-white text-xs font-bold hover:bg-[#343b37] transition-colors shadow-sm">
+          Start with Slide 01 →
+        </a>
+        <a href="05.html" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#d8d4c8] bg-[#fcfbf8] text-xs font-bold text-[#1f2421] hover:bg-[#efece4] transition-colors">
+          Jump to Slide 05
+        </a>
+        <a href="../../README.md" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#d8d4c8] bg-transparent text-xs font-semibold text-[#4e5651] hover:bg-[#efece4] transition-colors">
+          Project README
+        </a>
+      </div>
+
+      <div class="w-full h-px bg-[#dedad0] mt-2"></div>
+    </header>
+
+    <!-- Slide Index Cards -->
+    <main class="grid grid-cols-1 md:grid-cols-2 gap-4" aria-label="Presentation slides">
+      <a href="01.html" class="slide-card p-5 sm:p-6 gap-5" data-accent="blue">
+        <div class="flex items-start justify-between gap-4">
+          <span class="text-[11px] font-bold tracking-[0.14em] uppercase text-[#4a8db7]">01 / Why TransferIQ</span>
+          <span class="text-[11px] font-semibold text-[#767d78]">01.html</span>
+        </div>
+        <div>
+          <h2 class="font-serif-display text-2xl sm:text-[28px] font-medium leading-tight text-[#1f2421]">
+            One delayed train can break the rest of a journey
+          </h2>
+          <p class="mt-2 text-sm text-[#4e5651] leading-relaxed">
+            Interactive 4-step workflow — Plan, Monitor, Evaluate, Act — and the core passenger value proposition.
+          </p>
+        </div>
+        <span class="inline-flex items-center gap-1.5 text-xs font-bold text-[#2f6b91]">
+          Open slide 01 →
+        </span>
+      </a>
+
+      <a href="02.html" class="slide-card p-5 sm:p-6 gap-5" data-accent="green">
+        <div class="flex items-start justify-between gap-4">
+          <span class="text-[11px] font-bold tracking-[0.14em] uppercase text-[#4f9d7a]">02 / End-to-End AWS Architecture</span>
+          <span class="text-[11px] font-semibold text-[#767d78]">02.html</span>
+        </div>
+        <div>
+          <h2 class="font-serif-display text-2xl sm:text-[28px] font-medium leading-tight text-[#1f2421]">
+            How TransferIQ’s backend &amp; AWS services interact
+          </h2>
+          <p class="mt-2 text-sm text-[#4e5651] leading-relaxed">
+            Animated isometric architecture map covering ingestion, evaluation, alerting, sync, and supporting infrastructure.
+          </p>
+        </div>
+        <span class="inline-flex items-center gap-1.5 text-xs font-bold text-[#2e6f52]">
+          Open slide 02 →
+        </span>
+      </a>
+
+      <a href="03.html" class="slide-card p-5 sm:p-6 gap-5" data-accent="purple">
+        <div class="flex items-start justify-between gap-4">
+          <span class="text-[11px] font-bold tracking-[0.14em] uppercase text-[#8e6bb8]">03 / Connection Decision</span>
+          <span class="text-[11px] font-semibold text-[#767d78]">03.html</span>
+        </div>
+        <div>
+          <h2 class="font-serif-display text-2xl sm:text-[28px] font-medium leading-tight text-[#1f2421]">
+            Calculate whether the transfer still has enough time
+          </h2>
+          <p class="mt-2 text-sm text-[#4e5651] leading-relaxed">
+            Live timeline and risk gauge driven by observed delay, uncertainty margin, recovery margin, and transfer allowance.
+          </p>
+        </div>
+        <span class="inline-flex items-center gap-1.5 text-xs font-bold text-[#604088]">
+          Open slide 03 →
+        </span>
+      </a>
+
+      <a href="04.html" class="slide-card p-5 sm:p-6 gap-5" data-accent="coral">
+        <div class="flex items-start justify-between gap-4">
+          <span class="text-[11px] font-bold tracking-[0.14em] uppercase text-[#d96b52]">04 / Offline Resilience</span>
+          <span class="text-[11px] font-semibold text-[#767d78]">04.html</span>
+        </div>
+        <div>
+          <h2 class="font-serif-display text-2xl sm:text-[28px] font-medium leading-tight text-[#1f2421]">
+            Keep the journey visible when connectivity disappears
+          </h2>
+          <p class="mt-2 text-sm text-[#4e5651] leading-relaxed">
+            Network-state simulator with mobile PWA mockup for online, offline, stale, and reconnect-sync behavior.
+          </p>
+        </div>
+        <span class="inline-flex items-center gap-1.5 text-xs font-bold text-[#b5402b]">
+          Open slide 04 →
+        </span>
+      </a>
+
+      <a href="05.html" class="slide-card p-5 sm:p-6 gap-5 md:col-span-2" data-accent="ink">
+        <div class="flex items-start justify-between gap-4">
+          <span class="text-[11px] font-bold tracking-[0.14em] uppercase text-[#4e5651]">05 / Event Lifecycle &amp; Pipeline</span>
+          <span class="text-[11px] font-semibold text-[#767d78]">05.html</span>
+        </div>
+        <div class="grid grid-cols-1 lg:grid-cols-[1.4fr_1fr] gap-4 items-end">
+          <div>
+            <h2 class="font-serif-display text-2xl sm:text-[28px] font-medium leading-tight text-[#1f2421]">
+              One train update becomes a traceable passenger decision
+            </h2>
+            <p class="mt-2 text-sm text-[#4e5651] leading-relaxed">
+              Step through cascading delay, duplicate events, stale observations, and DLQ failures across a 6-stage event pipeline with alert explainability and fallback search.
+            </p>
+          </div>
+          <div class="flex lg:justify-end">
+            <span class="inline-flex items-center gap-1.5 text-xs font-bold text-[#1f2421]">
+              Open slide 05 →
+            </span>
+          </div>
+        </div>
+      </a>
+    </main>
+
+    <!-- Footer -->
+    <footer class="pt-1 flex flex-col gap-4">
+      <div class="w-full h-px bg-[#dedad0]"></div>
+      <div class="flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] font-semibold tracking-[0.12em] uppercase text-[#6e7570]">
+        <span>TRANSFERIQ • FOG MODE • INTERACTIVE PRESENTATION</span>
+        <span>EVERY SLIDE LINKS BACK TO THIS OVERVIEW</span>
+      </div>
+    </footer>
+
+  </div>
+</body>
+</html>

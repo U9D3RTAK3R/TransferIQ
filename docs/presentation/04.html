@@ -1,0 +1,791 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TransferIQ Slide 04 — Offline Resilience</title>
+  <!-- Load Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Newsreader (Editorial Serif) & Inter (Clean Sans) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <style>
+    :root {
+      --bg-cream: #F7F6F0;
+      --surface: #FCFBF8;
+      --ink-primary: #1F2421;
+      --ink-secondary: #4E5651;
+      --ink-muted: #767D78;
+      --border-subtle: #E4E1D6;
+
+      /* TransferIQ Palette */
+      --slate-blue: #4A8DB7;
+      --sage-green: #3E8464;
+      --amber: #B88B3A;
+      --purple: #8E6BB8;
+      --coral: #C95B48;
+      --slate-dark: #252C29;
+    }
+
+    body {
+      background-color: var(--bg-cream);
+      color: var(--ink-primary);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-image: radial-gradient(rgba(31, 36, 33, 0.025) 1px, transparent 0);
+      background-size: 24px 24px;
+      margin: 0;
+      padding: 0;
+    }
+
+    .font-serif-display {
+      font-family: 'Newsreader', Georgia, serif;
+    }
+
+    .font-mono-code {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    }
+
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Segmented Network Toggle */
+    .net-tab {
+      transition: all 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .net-tab:hover:not(.is-active) {
+      background-color: rgba(31, 36, 33, 0.04);
+      color: #1F2421;
+    }
+    .net-tab.is-active {
+      background-color: #1F2421;
+      color: #FFFFFF;
+      box-shadow: 0 2px 8px -2px rgba(31, 36, 33, 0.28);
+    }
+
+    /* Mobile Phone Frame */
+    .phone-frame {
+      box-shadow: 0 20px 44px -18px rgba(31, 36, 33, 0.22), 0 0 0 1px rgba(31, 36, 33, 0.08);
+    }
+
+    /* Stage Flow Cards */
+    .stage-card {
+      border: 1px solid var(--border-subtle);
+      border-top-width: 4px;
+      transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease, opacity 0.25s ease, background-color 0.25s ease;
+      cursor: pointer;
+    }
+    .stage-card.is-active {
+      transform: translateY(-2px);
+      box-shadow: 0 10px 24px -10px rgba(31, 36, 33, 0.16);
+    }
+    .stage-card.is-dimmed {
+      opacity: 0.62;
+    }
+
+    /* Smooth pulse for offline/syncing indicators */
+    @keyframes soft-pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.92); }
+    }
+    .anim-pulse {
+      animation: soft-pulse 1.5s ease-in-out infinite;
+    }
+
+    /* Toggle Switch */
+    .switch-track {
+      transition: background-color 0.25s ease;
+    }
+    .switch-thumb {
+      transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    input:checked + .switch-track {
+      background-color: var(--purple);
+    }
+    input:checked + .switch-track .switch-thumb {
+      transform: translateX(18px);
+    }
+
+    /* Smooth reveal for optional experimental card */
+    .exp-collapse {
+      transition: max-height 0.35s ease, opacity 0.3s ease, margin 0.3s ease;
+      overflow: hidden;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col justify-between px-4 py-5 sm:px-8 md:px-10 lg:px-14">
+
+  <!-- Main Slide Container -->
+  <div class="w-full max-w-[1340px] mx-auto flex flex-col gap-5">
+
+    <!-- 1. TOP NAVIGATION & HEADER -->
+    <header class="flex flex-col gap-3">
+      <!-- Top Bar with Slide Meta + Chain Navigation -->
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3 text-[11px] sm:text-xs font-bold tracking-[0.14em] uppercase text-[#5C635E]">
+          <span>04 / OFFLINE RESILIENCE</span>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <nav aria-label="Presentation slides" class="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+            <a href="main.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#3e4541] hover:bg-[#efece4] transition-colors">Overview</a>
+            <a href="01.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#3e4541] hover:bg-[#efece4] transition-colors">01 Why</a>
+            <a href="02.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#3e4541] hover:bg-[#efece4] transition-colors">02 AWS</a>
+            <a href="03.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#3e4541] hover:bg-[#efece4] transition-colors">03 Risk</a>
+            <a href="04.html" aria-current="page" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#1f2421] bg-[#1f2421] text-white">04 Offline</a>
+            <a href="05.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#3e4541] hover:bg-[#efece4] transition-colors">05 Pipeline</a>
+          </nav>
+          <span class="hidden sm:inline text-[#C9C5B9] mx-0.5">|</span>
+          <span class="text-[11px] sm:text-xs font-bold tracking-[0.14em] uppercase text-[#5C635E]">
+            TRANSFERIQ / 04
+          </span>
+        </div>
+      </div>
+
+      <!-- Display Title & Subtitle -->
+      <div class="pt-0.5">
+        <h1 class="font-serif-display text-3xl sm:text-4xl lg:text-[44px] font-medium tracking-[-0.015em] leading-[1.12] text-[#1F2421]">
+          Keep the journey visible when connectivity disappears
+        </h1>
+        <p class="mt-2 text-sm sm:text-base text-[#4E5651]">
+          The app preserves cached schedules and last-known observations while clearly marking live status as unavailable.
+        </p>
+      </div>
+
+      <!-- Divider -->
+      <div class="w-full h-px bg-[#E4E1D6]"></div>
+    </header>
+
+    <!-- 2. INTERACTIVE NETWORK STATE SIMULATOR (Segmented Toggle Bar) -->
+    <section aria-label="Network State Simulator" class="w-full rounded-2xl bg-[#FCFBF8] border border-[#E4E1D6] p-2 sm:p-2.5 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+      <div class="px-2.5 py-1 flex items-center gap-2 shrink-0">
+        <span class="w-2 h-2 rounded-full bg-[#4A8DB7]"></span>
+        <span class="text-[11px] font-bold tracking-[0.12em] uppercase text-[#4E5651]">
+          Network Simulator
+        </span>
+      </div>
+
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 flex-1">
+        <button type="button" data-mode="online" onclick="setMode('online')" class="net-tab is-active px-3 py-2 rounded-xl text-xs font-semibold text-[#4E5651] text-center">
+          1. ONLINE <span class="hidden sm:inline font-normal opacity-80">(Preload)</span>
+        </button>
+        <button type="button" data-mode="offline" onclick="setMode('offline')" class="net-tab px-3 py-2 rounded-xl text-xs font-semibold text-[#4E5651] text-center">
+          2. TUNNEL / OFFLINE
+        </button>
+        <button type="button" data-mode="stale" onclick="setMode('stale')" class="net-tab px-3 py-2 rounded-xl text-xs font-semibold text-[#4E5651] text-center">
+          3. STALE <span class="hidden sm:inline font-normal opacity-80">(20m+)</span>
+        </button>
+        <button type="button" data-mode="sync" onclick="setMode('sync')" class="net-tab px-3 py-2 rounded-xl text-xs font-semibold text-[#4E5651] text-center">
+          4. RECONNECT &amp; SYNC
+        </button>
+      </div>
+    </section>
+
+    <!-- 3. TWO-COLUMN MAIN STAGE -->
+    <main class="grid grid-cols-1 lg:grid-cols-[370px_1fr] xl:grid-cols-[390px_1fr] gap-6 items-start">
+
+      <!-- LEFT COLUMN: Interactive Mobile PWA Mockup -->
+      <section aria-label="Interactive Mobile PWA Mockup" class="w-full max-w-[390px] mx-auto lg:mx-0">
+        <div class="phone-frame rounded-[34px] bg-[#252C29] p-[11px]">
+          <div class="rounded-[25px] bg-[#FCFBF8] overflow-hidden flex flex-col">
+
+            <!-- Phone Status Bar -->
+            <div class="px-5 pt-3 pb-2 flex items-center justify-between text-[11px] font-semibold text-[#3C433F]">
+              <span class="tabular-nums" id="phoneClock">10:00</span>
+              <div class="w-16 h-3.5 rounded-full bg-[#252C29]/90"></div>
+              <div class="flex items-center gap-1.5" id="phoneSignal">
+                <!-- Dynamic Signal / Airplane SVG injected by JS -->
+              </div>
+            </div>
+
+            <!-- PWA Header & Network Badge -->
+            <div class="px-5 pt-2 pb-3 border-b border-[#ECE9E1] flex items-center justify-between gap-2">
+              <div>
+                <div class="text-[10px] font-bold tracking-[0.12em] uppercase text-[#767D78]">TransferIQ PWA</div>
+                <div class="text-lg font-bold text-[#1F2421] leading-tight">My Journey</div>
+              </div>
+              <span id="pwaStatusBadge" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold tracking-[0.06em] uppercase bg-[#E6F2EC] text-[#2B664A] border border-[#BBDAC9]">
+                <span id="pwaStatusDot" class="w-1.5 h-1.5 rounded-full bg-[#3E8464]"></span>
+                <span id="pwaStatusText">ONLINE</span>
+              </span>
+            </div>
+
+            <!-- Dynamic Context Banner (changes per network mode) -->
+            <div id="pwaBanner" class="mx-4 mt-3 px-3 py-2 rounded-xl border text-[11.5px] leading-snug bg-[#EDF4F8] border-[#C9DCE8] text-[#2F5B78] transition-colors">
+              <strong>Offline Trip Pack ready.</strong> Live status synced 2 min ago via API Lambda.
+            </div>
+
+            <!-- Route Summary -->
+            <div class="px-5 pt-3.5 pb-2 flex items-center justify-between">
+              <div>
+                <div class="text-lg font-extrabold text-[#1F2421] tracking-tight flex items-center gap-2">
+                  Howrah
+                  <span class="text-[#9A9E99] font-normal">→</span>
+                  Puri
+                </div>
+                <div class="text-[11.5px] text-[#6E7570]">Via Kharagpur • 2 booked legs</div>
+              </div>
+              <span id="queuedPill" class="hidden inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F6EDD9] border border-[#E2C992] text-[10px] font-bold text-[#8E6823]">
+                1 Queued
+              </span>
+            </div>
+
+            <!-- Leg Cards Container -->
+            <div class="px-4 py-2 flex flex-col gap-2.5">
+
+              <!-- Leg 1 Card (Train A) -->
+              <div id="leg1Card" class="rounded-xl border border-[#E4E1D6] bg-white p-3.5 transition-colors">
+                <div class="flex items-center justify-between text-[10.5px] font-bold tracking-wider uppercase text-[#4A8DB7]">
+                  <span>Train A • Leg 1</span>
+                  <span id="leg1StateTag" class="px-1.5 py-0.5 rounded bg-[#E6F2EC] text-[#2B664A] text-[9.5px]">LIVE / VERIFIED</span>
+                </div>
+                <div class="mt-1.5 flex items-baseline justify-between">
+                  <span class="text-base font-extrabold text-[#1F2421] tabular-nums">10:20 → 12:05</span>
+                  <span id="leg1DelayBadge" class="text-[11px] font-bold text-[#3E8464] tabular-nums">On time (+0m)</span>
+                </div>
+                <div id="leg1ObsText" class="mt-1 text-[11px] text-[#6E7570] tabular-nums">
+                  Last observation: 09:58 (2m ago)
+                </div>
+                <!-- Uncertainty Bar (Widens in Stale mode) -->
+                <div id="leg1UncertaintyRow" class="mt-2 pt-2 border-t border-[#F0EDE6] flex items-center justify-between text-[10.5px] text-[#5C635E]">
+                  <span>Arrival uncertainty margin</span>
+                  <span id="leg1MarginVal" class="font-bold text-[#4A8DB7] tabular-nums">±5 min (base)</span>
+                </div>
+              </div>
+
+              <!-- Interchange Transfer Allowance Bar -->
+              <div class="rounded-xl bg-[#F4F2EC] border border-[#E4E1D6] px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <div>
+                  <div class="text-[10px] font-bold uppercase tracking-wider text-[#767D78]">Kharagpur Transfer</div>
+                  <div class="text-xs font-bold text-[#1F2421] tabular-nums flex items-center gap-1.5">
+                    Allowance: <span id="transferMinsVal">15 min</span>
+                    <span id="transferEditTag" class="hidden text-[9.5px] px-1.5 py-0.5 rounded bg-[#F6EDD9] text-[#8E6823] font-bold">LOCAL EDIT</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  id="btnEditTransfer"
+                  onclick="toggleOfflineEdit()"
+                  class="px-2.5 py-1.5 rounded-lg border border-[#C9C5B8] bg-white text-[10.5px] font-bold text-[#1F2421] hover:bg-[#EFECE4] transition-colors shrink-0"
+                >
+                  + Edit (15→20m)
+                </button>
+              </div>
+
+              <!-- Leg 2 Card (Train B) -->
+              <div class="rounded-xl border border-[#E4E1D6] bg-white p-3.5">
+                <div class="flex items-center justify-between text-[10.5px] font-bold tracking-wider uppercase text-[#3E8464]">
+                  <span>Train B • Leg 2</span>
+                  <span class="px-1.5 py-0.5 rounded bg-[#EEF1EF] text-[#5C635E] text-[9.5px]">CACHED</span>
+                </div>
+                <div class="mt-1.5 flex items-baseline justify-between">
+                  <span class="text-base font-extrabold text-[#1F2421] tabular-nums">12:40 → 16:10</span>
+                  <span class="text-[11px] font-medium text-[#6E7570]">Scheduled</span>
+                </div>
+                <div class="mt-1 text-[11px] text-[#6E7570]">
+                  Stored in IndexedDB • Timetable v2026.12
+                </div>
+              </div>
+
+              <!-- Optional Experimental Journey Mode Toggle (OFF by default) -->
+              <div class="mt-1 pt-2.5 border-t border-[#ECE9E1]">
+                <label class="flex items-center justify-between gap-2 cursor-pointer select-none">
+                  <div>
+                    <div class="text-[11px] font-bold text-[#3C433F]">Experimental Journey Mode</div>
+                    <div class="text-[10px] text-[#767D78]">Consented cell estimate (off by default)</div>
+                  </div>
+                  <div class="relative inline-flex items-center">
+                    <input type="checkbox" id="journeyModeToggle" class="sr-only" onchange="toggleJourneyMode()" />
+                    <div class="switch-track w-10 h-5 rounded-full bg-[#D5D1C7] p-0.5 flex items-center">
+                      <div class="switch-thumb w-4 h-4 rounded-full bg-white shadow-sm"></div>
+                    </div>
+                  </div>
+                </label>
+
+                <!-- Separate Dashed Experimental Card (Hidden when off) -->
+                <div id="experimentalCard" class="exp-collapse max-h-0 opacity-0 mt-0">
+                  <div class="mt-2.5 rounded-xl border-2 border-dashed border-[#B7A1D3] bg-[#F5F1FA] p-3">
+                    <div class="flex items-center justify-between text-[9.5px] font-extrabold tracking-wider uppercase text-[#66468C]">
+                      <span>Experimental Local Estimate</span>
+                      <span class="px-1.5 py-0.5 rounded bg-white border border-[#D4C3E8]">UNVERIFIED</span>
+                    </div>
+                    <p class="mt-1 text-[11px] text-[#4C3A63] leading-snug">
+                      Cell tower context suggests passing <strong>Santragachi</strong> (~42 km from Kharagpur).
+                    </p>
+                    <p class="mt-1.5 text-[9.5px] text-[#6E5C85] italic">
+                      Consent enabled • Never merged with official railway status.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+            </div>
+
+            <!-- Phone Footer Pill -->
+            <div class="px-4 py-3 mt-1 bg-[#F4F2EC] border-t border-[#E4E1D6] flex items-center justify-between text-[10.5px] font-semibold text-[#5C635E]">
+              <span id="phoneFooterLeft">IndexedDB: Pack v4 synced</span>
+              <span id="phoneFooterRight" class="tabular-nums text-[#3E8464]">● Connected</span>
+            </div>
+
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: 3-Stage Flow Diagram + Live Sync Queue & Conflict Guard Inspector -->
+      <section class="flex flex-col gap-5">
+
+        <!-- A. Interactive 3-Stage Architecture Flow -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 items-stretch">
+
+          <!-- Stage 1: PRELOAD -->
+          <div id="stagePreload" onclick="setMode('online')" class="stage-card is-active rounded-xl bg-[#FCFBF8] p-4 flex flex-col justify-between" style="border-top-color: #4A8DB7; background-color: rgba(74, 141, 183, 0.08);">
+            <div>
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[10.5px] font-extrabold tracking-[0.12em] uppercase text-[#376D8E]">01 PRELOAD</span>
+                <span class="w-2 h-2 rounded-full bg-[#4A8DB7]"></span>
+              </div>
+              <h2 class="text-[15px] font-bold text-[#1F2421] leading-snug">
+                Offline Trip Pack
+              </h2>
+              <p class="mt-1.5 text-[12px] text-[#4E5651] leading-relaxed">
+                API Lambda returns both leg timetables, station metadata, transfer allowance &amp; latest observation.
+              </p>
+            </div>
+            <div class="mt-3 pt-2 border-t border-[#4A8DB7]/20 text-[10.5px] font-mono-code font-semibold text-[#376D8E]">
+              POST /trips → pack v4
+            </div>
+          </div>
+
+          <!-- Stage 2: OFFLINE CACHE -->
+          <div id="stageOffline" onclick="setMode('offline')" class="stage-card is-dimmed rounded-xl bg-[#FCFBF8] p-4 flex flex-col justify-between" style="border-top-color: #B88B3A; background-color: rgba(184, 139, 58, 0.08);">
+            <div>
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[10.5px] font-extrabold tracking-[0.12em] uppercase text-[#8A6522]">02 OFFLINE</span>
+                <span class="w-2 h-2 rounded-full bg-[#B88B3A]"></span>
+              </div>
+              <h2 class="text-[15px] font-bold text-[#1F2421] leading-snug">
+                Service Worker + IndexedDB
+              </h2>
+              <p class="mt-1.5 text-[12px] text-[#4E5651] leading-relaxed">
+                Serves cached schedules, ages observations locally, widens uncertainty when stale, and queues user edits.
+              </p>
+            </div>
+            <div class="mt-3 pt-2 border-t border-[#B88B3A]/20 text-[10.5px] font-mono-code font-semibold text-[#8A6522]">
+              No implied live tracking
+            </div>
+          </div>
+
+          <!-- Stage 3: RECONCILE -->
+          <div id="stageReconcile" onclick="setMode('sync')" class="stage-card is-dimmed rounded-xl bg-[#FCFBF8] p-4 flex flex-col justify-between" style="border-top-color: #3E8464; background-color: rgba(62, 132, 100, 0.08);">
+            <div>
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[10.5px] font-extrabold tracking-[0.12em] uppercase text-[#2E6B4F]">03 RECONCILE</span>
+                <span class="w-2 h-2 rounded-full bg-[#3E8464]"></span>
+              </div>
+              <h2 class="text-[15px] font-bold text-[#1F2421] leading-snug">
+                Conflict-Safe Sync
+              </h2>
+              <p class="mt-1.5 text-[12px] text-[#4E5651] leading-relaxed">
+                Replays queued edits via <span class="font-mono-code text-[11px]">PATCH /trips/{id}</span>. Newer server observations are never overwritten.
+              </p>
+            </div>
+            <div class="mt-3 pt-2 border-t border-[#3E8464]/20 text-[10.5px] font-mono-code font-semibold text-[#2E6B4F]">
+              deviceSyncVersion++
+            </div>
+          </div>
+        </div>
+
+        <!-- B. Live Sync Queue & Conflict Guard Inspector Panel -->
+        <div class="rounded-2xl bg-[#252C29] text-[#E9ECEA] border border-[#38423E] shadow-sm overflow-hidden flex flex-col">
+
+          <!-- Inspector Header -->
+          <div class="px-5 py-3 border-b border-[#38423E] flex flex-wrap items-center justify-between gap-2 bg-[#1F2522]">
+            <div class="flex items-center gap-2.5">
+              <span id="inspectorDot" class="w-2.5 h-2.5 rounded-full bg-[#3E8464]"></span>
+              <span class="text-[11px] font-bold tracking-[0.12em] uppercase text-[#D6DDD9]">
+                Sync Queue &amp; Conflict Guard Inspector
+              </span>
+            </div>
+            <span id="inspectorBadge" class="px-2.5 py-0.5 rounded-full text-[10px] font-mono-code font-semibold bg-[#2E3A35] text-[#8CE0B5] border border-[#3E5C4E]">
+              STATUS: SYNCED
+            </span>
+          </div>
+
+          <!-- Dual Pane: Left = Offline Trip Pack / Device State, Right = Conflict-Safe Merge Proof -->
+          <div class="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-[#38423E]">
+
+            <!-- Pane 1: Offline Trip Pack & Sync Queue JSON -->
+            <div class="p-4 sm:p-5 flex flex-col gap-2">
+              <div class="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#9AA6A0]">
+                <span>IndexedDB • Offline Trip Pack</span>
+                <span class="font-mono-code text-[#7BB8DC]" id="packVerLabel">packVersion: "v4"</span>
+              </div>
+              <pre id="jsonDeviceState" class="font-mono-code text-[11.5px] leading-[1.6] text-[#DCE4DF] bg-[#1C211E] rounded-xl p-3.5 overflow-x-auto border border-[#303935]"></pre>
+            </div>
+
+            <!-- Pane 2: Server Observation & Reconciliation Outcome -->
+            <div class="p-4 sm:p-5 flex flex-col gap-2">
+              <div class="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#9AA6A0]">
+                <span>Reconciliation Guard</span>
+                <span class="font-mono-code text-[#E6C17A]" id="syncActionLabel">NO CONFLICT</span>
+              </div>
+              <pre id="jsonServerDiff" class="font-mono-code text-[11.5px] leading-[1.6] text-[#DCE4DF] bg-[#1C211E] rounded-xl p-3.5 overflow-x-auto border border-[#303935]"></pre>
+            </div>
+          </div>
+
+          <!-- Bottom Callout Strip inside Inspector -->
+          <div id="inspectorNote" class="px-5 py-2.5 bg-[#1F2522] border-t border-[#38423E] text-[11.5px] text-[#B8C4BD] flex items-center gap-2">
+            <span class="text-[#8CE0B5] font-bold">✓</span>
+            <span>Try switching to <strong>2. TUNNEL / OFFLINE</strong> and clicking <strong>+ Edit (15→20m)</strong> in the phone, then switch to <strong>4. RECONNECT &amp; SYNC</strong>.</span>
+          </div>
+        </div>
+
+        <!-- C. Compact Key Guarantees Row -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="rounded-xl bg-[#FCFBF8] border border-[#E4E1D6] p-3.5">
+            <div class="text-[10.5px] font-bold uppercase tracking-wider text-[#4A8DB7] mb-1">Local-First Cache</div>
+            <p class="text-[12px] text-[#4E5651] leading-snug">Full leg timetables &amp; station metadata persist on-device with zero signal.</p>
+          </div>
+          <div class="rounded-xl bg-[#FCFBF8] border border-[#E4E1D6] p-3.5">
+            <div class="text-[10.5px] font-bold uppercase tracking-wider text-[#B88B3A] mb-1">Honest Staleness</div>
+            <p class="text-[12px] text-[#4E5651] leading-snug">Unreachable feeds downgrade locally to <span class="font-mono-code text-[11px]">delayed/stale</span> and widen margins.</p>
+          </div>
+          <div class="rounded-xl bg-[#FCFBF8] border border-[#E4E1D6] p-3.5">
+            <div class="text-[10.5px] font-bold uppercase tracking-wider text-[#3E8464] mb-1">Server Authority</div>
+            <p class="text-[12px] text-[#4E5651] leading-snug">Stale device observations can never overwrite newer server railway status.</p>
+          </div>
+        </div>
+
+      </section>
+    </main>
+
+    <!-- 4. FOOTER -->
+    <footer class="pt-1 flex flex-col gap-3">
+      <div class="w-full h-px bg-[#E4E1D6]"></div>
+      <div class="flex flex-col sm:flex-row items-center justify-between gap-3">
+        <span class="text-[11px] font-semibold tracking-[0.11em] uppercase text-[#6E7570] text-center sm:text-left">
+          Offline-first • Cached schedules remain visible • Live status is never implied while disconnected
+        </span>
+
+        <div class="flex items-center gap-3 shrink-0">
+          <a href="05.html" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#1F2421] text-white text-xs font-bold hover:bg-[#343B37] transition-colors shadow-sm">
+            Next: 05 Event Pipeline →
+          </a>
+        </div>
+      </div>
+    </footer>
+
+  </div>
+
+  <!-- Interactive State Controller -->
+  <script>
+    let currentMode = 'online';
+    let offlineEditQueued = false; // Tracks if user clicked "+ Edit (15→20m)"
+
+    const SIGNAL_ICONS = {
+      online: `<svg class="w-3.5 h-3.5 text-[#3E8464]" fill="currentColor" viewBox="0 0 24 24"><path d="M2 18h3v3H2v-3zm5-5h3v8H7v-8zm5-5h3v13h-3V8zm5-5h3v18h-3V3z"/></svg>`,
+      offline: `<svg class="w-3.5 h-3.5 text-[#C95B48]" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 3l18 18M8.5 16.5a5 5 0 017 0M5 13a10 10 0 0114 0"/></svg>`,
+      stale: `<svg class="w-3.5 h-3.5 text-[#B88B3A]" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>`,
+      sync: `<svg class="w-3.5 h-3.5 text-[#3E8464]" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>`
+    };
+
+    function toggleOfflineEdit() {
+      offlineEditQueued = !offlineEditQueued;
+      render();
+    }
+
+    function toggleJourneyMode() {
+      const checked = document.getElementById('journeyModeToggle').checked;
+      const card = document.getElementById('experimentalCard');
+      if (checked) {
+        card.style.maxHeight = '160px';
+        card.style.opacity = '1';
+      } else {
+        card.style.maxHeight = '0px';
+        card.style.opacity = '0';
+      }
+    }
+
+    function setMode(mode) {
+      currentMode = mode;
+      render();
+    }
+
+    function render() {
+      // 1. Segmented Tabs
+      document.querySelectorAll('.net-tab').forEach(btn => {
+        btn.classList.toggle('is-active', btn.dataset.mode === currentMode);
+      });
+
+      // 2. Right Stage Flow Highlight
+      const stPre = document.getElementById('stagePreload');
+      const stOff = document.getElementById('stageOffline');
+      const stRec = document.getElementById('stageReconcile');
+
+      [stPre, stOff, stRec].forEach(el => {
+        el.classList.remove('is-active');
+        el.classList.add('is-dimmed');
+      });
+      if (currentMode === 'online') {
+        stPre.classList.add('is-active'); stPre.classList.remove('is-dimmed');
+      } else if (currentMode === 'offline' || currentMode === 'stale') {
+        stOff.classList.add('is-active'); stOff.classList.remove('is-dimmed');
+      } else if (currentMode === 'sync') {
+        stRec.classList.add('is-active'); stRec.classList.remove('is-dimmed');
+      }
+
+      // 3. Mobile PWA Updates
+      const clock = document.getElementById('phoneClock');
+      const signal = document.getElementById('phoneSignal');
+      const badge = document.getElementById('pwaStatusBadge');
+      const dot = document.getElementById('pwaStatusDot');
+      const badgeText = document.getElementById('pwaStatusText');
+      const banner = document.getElementById('pwaBanner');
+      const leg1State = document.getElementById('leg1StateTag');
+      const leg1Delay = document.getElementById('leg1DelayBadge');
+      const leg1Obs = document.getElementById('leg1ObsText');
+      const leg1Margin = document.getElementById('leg1MarginVal');
+      const footLeft = document.getElementById('phoneFooterLeft');
+      const footRight = document.getElementById('phoneFooterRight');
+      const transferVal = document.getElementById('transferMinsVal');
+      const transferTag = document.getElementById('transferEditTag');
+      const queuedPill = document.getElementById('queuedPill');
+      const btnEdit = document.getElementById('btnEditTransfer');
+
+      // Transfer allowance UI
+      const mins = offlineEditQueued ? 20 : 15;
+      transferVal.textContent = `${mins} min`;
+      btnEdit.textContent = offlineEditQueued ? 'Undo (20→15m)' : '+ Edit (15→20m)';
+      if (offlineEditQueued && (currentMode === 'offline' || currentMode === 'stale')) {
+        transferTag.classList.remove('hidden');
+        transferTag.textContent = 'QUEUED EDIT';
+        queuedPill.classList.remove('hidden');
+      } else if (offlineEditQueued && currentMode === 'sync') {
+        transferTag.classList.remove('hidden');
+        transferTag.textContent = 'SYNCED ✓';
+        transferTag.className = 'text-[9.5px] px-1.5 py-0.5 rounded bg-[#E6F2EC] text-[#2B664A] font-bold';
+        queuedPill.classList.add('hidden');
+      } else {
+        transferTag.classList.add('hidden');
+        queuedPill.classList.add('hidden');
+      }
+
+      // Inspector DOM refs
+      const inspDot = document.getElementById('inspectorDot');
+      const inspBadge = document.getElementById('inspectorBadge');
+      const packVer = document.getElementById('packVerLabel');
+      const syncAction = document.getElementById('syncActionLabel');
+      const jsonDev = document.getElementById('jsonDeviceState');
+      const jsonSrv = document.getElementById('jsonServerDiff');
+      const inspNote = document.getElementById('inspectorNote');
+
+      signal.innerHTML = SIGNAL_ICONS[currentMode];
+
+      if (currentMode === 'online') {
+        clock.textContent = '10:00';
+        badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold tracking-[0.06em] uppercase bg-[#E6F2EC] text-[#2B664A] border border-[#BBDAC9]';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#3E8464]';
+        badgeText.textContent = 'ONLINE';
+        banner.className = 'mx-4 mt-3 px-3 py-2 rounded-xl border text-[11.5px] leading-snug bg-[#EDF4F8] border-[#C9DCE8] text-[#2F5B78]';
+        banner.innerHTML = '<strong>Offline Trip Pack ready.</strong> Live status synced 2 min ago via API Lambda.';
+        leg1State.className = 'px-1.5 py-0.5 rounded bg-[#E6F2EC] text-[#2B664A] text-[9.5px]';
+        leg1State.textContent = 'LIVE / VERIFIED';
+        leg1Delay.className = 'text-[11px] font-bold text-[#3E8464] tabular-nums';
+        leg1Delay.textContent = 'On time (+0m)';
+        leg1Obs.textContent = 'Last observation: 09:58 (2m ago)';
+        leg1Margin.textContent = '±5 min (base)';
+        leg1Margin.className = 'font-bold text-[#4A8DB7] tabular-nums';
+        footLeft.textContent = 'IndexedDB: Pack v4 synced';
+        footRight.textContent = '● Connected';
+        footRight.className = 'tabular-nums text-[#3E8464]';
+
+        inspDot.className = 'w-2.5 h-2.5 rounded-full bg-[#3E8464]';
+        inspBadge.textContent = 'STATUS: SYNCED';
+        inspBadge.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-mono-code font-semibold bg-[#2E3A35] text-[#8CE0B5] border border-[#3E5C4E]';
+        packVer.textContent = 'packVersion: "v4"';
+        syncAction.textContent = 'FRESH SNAPSHOT';
+
+        jsonDev.textContent =
+`{
+  "packVersion": "v4",
+  "generatedAt": "2026-12-20T09:58:00Z",
+  "deviceSyncVersion": 4,
+  "leg1Observation": {
+    "dataState": "live/verified",
+    "delayMinutes": 0,
+    "obsTime": "09:58 IST"
+  },
+  "minTransferMinutes": ${mins},
+  "queuedMutations": []
+}`;
+        jsonSrv.textContent =
+`// Server State (DynamoDB)
+{
+  "serverSyncVersion": 4,
+  "latestObservation": {
+    "dataState": "live/verified",
+    "delayMinutes": 0,
+    "obsTime": "09:58 IST"
+  },
+  "conflict": false,
+  "action": "PRELOAD_COMPLETE"
+}`;
+        inspNote.innerHTML = `<span class="text-[#8CE0B5] font-bold">✓</span><span>All schedules and station metadata are preloaded in IndexedDB. Try switching to <strong>2. TUNNEL / OFFLINE</strong> next.</span>`;
+      }
+
+      else if (currentMode === 'offline') {
+        clock.textContent = '10:08';
+        badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold tracking-[0.06em] uppercase bg-[#FCECEB] text-[#B53324] border border-[#EAB3AD]';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#C93B2B] anim-pulse';
+        badgeText.textContent = 'OFFLINE';
+        banner.className = 'mx-4 mt-3 px-3 py-2 rounded-xl border text-[11.5px] leading-snug bg-[#FDF3F0] border-[#E8BEB4] text-[#8F3524]';
+        banner.innerHTML = '<strong>No connectivity.</strong> Showing cached schedules &amp; last-known observation. Live tracking paused.';
+        leg1State.className = 'px-1.5 py-0.5 rounded bg-[#EFECE4] text-[#5C635E] text-[9.5px]';
+        leg1State.textContent = 'CACHED (10m AGO)';
+        leg1Delay.className = 'text-[11px] font-bold text-[#6E7570] tabular-nums';
+        leg1Delay.textContent = 'Last known: +0m';
+        leg1Obs.textContent = 'Last observation: 09:58 (10m ago)';
+        leg1Margin.textContent = '±5 min (last known)';
+        leg1Margin.className = 'font-bold text-[#6E7570] tabular-nums';
+        footLeft.textContent = offlineEditQueued ? 'IndexedDB: 1 edit queued' : 'IndexedDB: Serving v4';
+        footRight.textContent = '○ Disconnected';
+        footRight.className = 'tabular-nums text-[#C95B48]';
+
+        inspDot.className = 'w-2.5 h-2.5 rounded-full bg-[#C95B48] anim-pulse';
+        inspBadge.textContent = offlineEditQueued ? 'STATUS: 1 QUEUED EDIT' : 'STATUS: OFFLINE';
+        inspBadge.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-mono-code font-semibold bg-[#3E2D29] text-[#F2A696] border border-[#6E443C]';
+        packVer.textContent = 'packVersion: "v4" (cached)';
+        syncAction.textContent = offlineEditQueued ? 'MUTATION QUEUED' : 'READ-ONLY CACHE';
+
+        jsonDev.textContent =
+`{
+  "packVersion": "v4",
+  "deviceSyncVersion": 4,
+  "leg1Observation": {
+    "dataState": "cached",
+    "delayMinutes": 0,
+    "ageMinutes": 10
+  },
+  "minTransferMinutes": ${mins},
+  "queuedMutations": ${offlineEditQueued ? `[
+    { "op": "PATCH", "minTransfer": 20 }
+  ]` : '[]'}
+}`;
+        jsonSrv.textContent =
+`// Server unreachable (tunnel)
+{
+  "network": "offline",
+  "serviceWorker": "serving cached v4",
+  "liveTrackingImplied": false,
+  "note": "${offlineEditQueued ? 'Edit safely buffered in IndexedDB' : 'Click + Edit (15→20m) to queue'}"
+}`;
+        inspNote.innerHTML = `<span class="text-[#F2A696] font-bold">!</span><span>Connectivity lost. Live status is <strong>never implied</strong> while disconnected. ${offlineEditQueued ? 'Your transfer edit is queued locally—now click <strong>4. RECONNECT &amp; SYNC</strong>.' : 'Click <strong>+ Edit (15→20m)</strong> inside the phone to queue an offline change.'}</span>`;
+      }
+
+      else if (currentMode === 'stale') {
+        clock.textContent = '10:24';
+        badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold tracking-[0.06em] uppercase bg-[#F6EDD9] text-[#8E6823] border border-[#E2C992]';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#B88B3A] anim-pulse';
+        badgeText.textContent = 'STALE (26M)';
+        banner.className = 'mx-4 mt-3 px-3 py-2 rounded-xl border text-[11.5px] leading-snug bg-[#FAF3E3] border-[#E4CFA0] text-[#735217]';
+        banner.innerHTML = '<strong>Observation aged &gt;20 min.</strong> Downgraded locally to <em>delayed/stale</em>; arrival uncertainty widened.';
+        leg1State.className = 'px-1.5 py-0.5 rounded bg-[#F6EDD9] text-[#8E6823] text-[9.5px]';
+        leg1State.textContent = 'DELAYED / STALE';
+        leg1Delay.className = 'text-[11px] font-bold text-[#B88B3A] tabular-nums';
+        leg1Delay.textContent = 'Unverified (26m old)';
+        leg1Obs.textContent = 'Last observation: 09:58 (26m ago ⚠️)';
+        leg1Margin.textContent = '±18 min (widened!)';
+        leg1Margin.className = 'font-bold text-[#B88B3A] tabular-nums';
+        footLeft.textContent = offlineEditQueued ? 'IndexedDB: 1 edit queued' : 'Local stale rule applied';
+        footRight.textContent = '△ Stale data';
+        footRight.className = 'tabular-nums text-[#B88B3A]';
+
+        inspDot.className = 'w-2.5 h-2.5 rounded-full bg-[#B88B3A] anim-pulse';
+        inspBadge.textContent = 'STATUS: STALE (>20m)';
+        inspBadge.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-mono-code font-semibold bg-[#3B3322] text-[#F0D088] border border-[#6E5B32]';
+        packVer.textContent = 'packVersion: "v4" (stale)';
+        syncAction.textContent = 'MARGIN WIDENED';
+
+        jsonDev.textContent =
+`{
+  "packVersion": "v4",
+  "freshnessLimitMins": 20,
+  "localAgeMinutes": 26,
+  "leg1Observation": {
+    "dataState": "delayed/stale", // downgraded
+    "uncertaintyMargin": "+18 min" // widened
+  },
+  "minTransferMinutes": ${mins},
+  "queuedMutations": ${offlineEditQueued ? `[ { "minTransfer": 20 } ]` : '[]'}
+}`;
+        jsonSrv.textContent =
+`// Local Staleness Policy Active
+{
+  "freshnessExceeded": true,
+  "downgrade": "live/verified -> delayed/stale",
+  "uncertaintyDelta": "+13 min safety buffer",
+  "uiAction": "Display age warning banner"
+}`;
+        inspNote.innerHTML = `<span class="text-[#F0D088] font-bold">△</span><span>When observations exceed the 20m freshness window, the PWA widens uncertainty locally. Switch to <strong>4. RECONNECT &amp; SYNC</strong> to reconcile.</span>`;
+      }
+
+      else if (currentMode === 'sync') {
+        clock.textContent = '10:26';
+        badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold tracking-[0.06em] uppercase bg-[#E6F2EC] text-[#2B664A] border border-[#BBDAC9]';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#3E8464]';
+        badgeText.textContent = 'SYNCED v5';
+        banner.className = 'mx-4 mt-3 px-3 py-2 rounded-xl border text-[11.5px] leading-snug bg-[#E9F4EE] border-[#BBDAC9] text-[#23543D]';
+        banner.innerHTML = `<strong>Reconciled safely.</strong> Newer server delay (+18m) preserved${offlineEditQueued ? ' and your 20m transfer edit synced.' : '.'}`;
+        leg1State.className = 'px-1.5 py-0.5 rounded bg-[#E6F2EC] text-[#2B664A] text-[9.5px]';
+        leg1State.textContent = 'LIVE / VERIFIED';
+        leg1Delay.className = 'text-[11px] font-bold text-[#C95B48] tabular-nums';
+        leg1Delay.textContent = 'Delayed (+18m)';
+        leg1Obs.textContent = 'Server observation: 10:25 (1m ago)';
+        leg1Margin.textContent = '±5 min (restored)';
+        leg1Margin.className = 'font-bold text-[#3E8464] tabular-nums';
+        footLeft.textContent = 'IndexedDB: Pack v5 refreshed';
+        footRight.textContent = '✓ Reconciled';
+        footRight.className = 'tabular-nums text-[#3E8464]';
+
+        inspDot.className = 'w-2.5 h-2.5 rounded-full bg-[#3E8464]';
+        inspBadge.textContent = 'STATUS: RECONCILED';
+        inspBadge.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-mono-code font-semibold bg-[#2E3A35] text-[#8CE0B5] border border-[#3E5C4E]';
+        packVer.textContent = 'packVersion: "v5" (new)';
+        syncAction.textContent = 'CONFLICT-SAFE MERGE';
+
+        jsonDev.textContent =
+`// PATCH /trips/TR-401 (replayed)
+{
+  "deviceSyncVersion": 4,
+  "userEdit": {
+    "minTransferMinutes": ${mins} // kept ✓
+  },
+  "staleDeviceObs": {
+    "obsTime": "09:58 IST",
+    "delayMinutes": 0 // DISCARDED
+  }
+}`;
+        jsonSrv.textContent =
+`// Merged Offline Trip Pack v5
+{
+  "packVersion": "v5",
+  "serverSyncVersion": 5,
+  "minTransferMinutes": ${mins}, // from user
+  "leg1Observation": {
+    "obsTime": "10:25 IST",
+    "delayMinutes": 18 // SERVER KEPT ✓
+  }
+}`;
+        inspNote.innerHTML = `<span class="text-[#8CE0B5] font-bold">✓</span><span><strong>Conflict Guard Passed:</strong> Newer server observation (10:25 IST, +18m delay) was preserved—never overwritten by the older 09:58 device copy.</span>`;
+      }
+    }
+
+    // Initialize in Online mode
+    window.onload = function () {
+      render();
+    };
+  </script>
+</body>
+</html>

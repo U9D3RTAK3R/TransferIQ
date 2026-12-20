@@ -1,0 +1,893 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TransferIQ — Interactive Slide</title>
+  <!-- Load Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Newsreader (serif display) & Inter (crisp sans-serif) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+
+  <style>
+    :root {
+      --bg-paper: #f6f4ef;
+      --surface-card: #fcfbf8;
+      --ink-primary: #1f2421;
+      --ink-secondary: #4e5651;
+      --ink-muted: #767d78;
+      --border-subtle: #dedad0;
+      --blue: #4a8db7;
+      --green: #4f9d7a;
+      --purple: #8e6bb8;
+      --coral: #d96b52;
+      --gray-track: #d3d1ca;
+    }
+
+    body {
+      background-color: var(--bg-paper);
+      color: var(--ink-primary);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-image: radial-gradient(rgba(31, 36, 33, 0.03) 1px, transparent 0);
+      background-size: 24px 24px;
+      margin: 0;
+      padding: 0;
+    }
+
+    .font-serif-display {
+      font-family: 'Newsreader', Georgia, serif;
+    }
+
+    /* Step Card Active & Hover Transitions */
+    .step-card {
+      position: relative;
+      border-radius: 10px;
+      border: 1px solid rgba(31, 36, 33, 0.08);
+      border-top-width: 4px;
+      transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+                  box-shadow 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+                  border-color 0.25s ease,
+                  background-color 0.25s ease;
+      cursor: pointer;
+    }
+
+    .step-card:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 8px 20px -8px rgba(31, 36, 33, 0.14);
+    }
+
+    .step-card.is-active {
+      transform: translateY(-3px);
+      border-top-width: 5px;
+      box-shadow: 0 12px 26px -10px rgba(31, 36, 33, 0.18);
+    }
+
+    .step-card[data-step="1"] {
+      background-color: rgba(74, 141, 183, 0.09);
+      border-top-color: var(--blue);
+    }
+    .step-card[data-step="1"].is-active {
+      border-color: var(--blue);
+      background-color: rgba(74, 141, 183, 0.14);
+    }
+
+    .step-card[data-step="2"] {
+      background-color: rgba(79, 157, 122, 0.09);
+      border-top-color: var(--green);
+    }
+    .step-card[data-step="2"].is-active {
+      border-color: var(--green);
+      background-color: rgba(79, 157, 122, 0.14);
+    }
+
+    .step-card[data-step="3"] {
+      background-color: rgba(142, 107, 184, 0.09);
+      border-top-color: var(--purple);
+    }
+    .step-card[data-step="3"].is-active {
+      border-color: var(--purple);
+      background-color: rgba(142, 107, 184, 0.14);
+    }
+
+    .step-card[data-step="4"] {
+      background-color: rgba(217, 107, 82, 0.09);
+      border-top-color: var(--coral);
+    }
+    .step-card[data-step="4"].is-active {
+      border-color: var(--coral);
+      background-color: rgba(217, 107, 82, 0.14);
+    }
+
+    /* Diagram Progressive Animations */
+    .track-segment {
+      transition: background-color 0.55s ease, border-color 0.55s ease, opacity 0.45s ease;
+    }
+
+    .track-dashed-red {
+      background: repeating-linear-gradient(
+        to right,
+        #d9534f 0px,
+        #d9534f 10px,
+        transparent 10px,
+        transparent 18px
+      );
+      height: 5px !important;
+    }
+
+    .station-node {
+      transition: border-color 0.45s ease, background-color 0.45s ease, transform 0.35s ease, box-shadow 0.45s ease;
+    }
+
+    .reveal-el {
+      transition: opacity 0.45s ease, transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), max-height 0.45s ease;
+    }
+
+    .reveal-hidden {
+      opacity: 0;
+      transform: translateY(6px);
+      pointer-events: none;
+    }
+
+    .reveal-visible {
+      opacity: 1;
+      transform: translateY(0);
+      pointer-events: auto;
+    }
+
+    /* Broken X badge on Leg 2 */
+    .broken-x {
+      transition: opacity 0.4s ease, transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+
+    /* Advisory Pulse */
+    @keyframes soft-pulse {
+      0%, 100% {
+        box-shadow: 0 0 0 0 rgba(217, 107, 82, 0.45);
+      }
+      50% {
+        box-shadow: 0 0 0 7px rgba(217, 107, 82, 0);
+      }
+    }
+
+    .pulse-coral {
+      animation: soft-pulse 1.8s infinite;
+    }
+
+    @keyframes dot-ping {
+      0% { transform: scale(1); opacity: 1; }
+      75%, 100% { transform: scale(2.1); opacity: 0; }
+    }
+
+    .dot-ping {
+      animation: dot-ping 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+    }
+
+    /* Playback Buttons */
+    .ctrl-btn {
+      transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.1s ease;
+    }
+    .ctrl-btn:hover:not(:disabled) {
+      background-color: #efece4;
+      border-color: #b8b3a6;
+    }
+    .ctrl-btn:active:not(:disabled) {
+      transform: scale(0.97);
+    }
+    .ctrl-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    /* Value Cards */
+    .value-card {
+      border-radius: 10px;
+      border: 1px solid rgba(31, 36, 33, 0.08);
+      border-top-width: 4px;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col justify-between px-4 py-6 sm:px-8 md:px-12 lg:px-16">
+  <!-- Main Slide Container -->
+  <div class="w-full max-w-[1280px] mx-auto flex flex-col gap-6">
+
+    <!-- Top Metadata Bar -->
+    <header class="flex flex-col gap-3">
+      <div class="flex items-center justify-between text-[11px] sm:text-xs font-semibold tracking-[0.14em] uppercase text-[#5c635e]">
+        <span>01 / WHY TRANSFERIQ</span>
+        <span>TRANSFERIQ / 01</span>
+      </div>
+
+      <!-- Slide Navigation -->
+      <nav aria-label="Presentation slides" class="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+        <a href="main.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#3e4541] hover:bg-[#efece4] transition-colors">Overview</a>
+        <a href="01.html" aria-current="page" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#1f2421] bg-[#1f2421] text-white">01 Why</a>
+        <a href="02.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#3e4541] hover:bg-[#efece4] transition-colors">02 AWS</a>
+        <a href="03.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#3e4541] hover:bg-[#efece4] transition-colors">03 Risk</a>
+        <a href="04.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#3e4541] hover:bg-[#efece4] transition-colors">04 Offline</a>
+        <a href="05.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#3e4541] hover:bg-[#efece4] transition-colors">05 Pipeline</a>
+      </nav>
+
+      <!-- Display Title & Subheading -->
+      <div class="pt-1">
+        <h1 class="font-serif-display text-3xl sm:text-4xl lg:text-[46px] font-medium tracking-[-0.015em] leading-[1.12] text-[#1f2421]">
+          One delayed train can break the rest of a journey
+        </h1>
+        <p class="mt-2.5 text-sm sm:text-base lg:text-[17px] text-[#4e5651] font-normal">
+          TransferIQ focuses on the connection between two booked trains—not just a train’s delay in isolation.
+        </p>
+      </div>
+
+      <!-- Subtle Divider -->
+      <div class="w-full h-px bg-[#dedad0] mt-2"></div>
+    </header>
+
+    <!-- 4 Interactive Step Cards Row -->
+    <section aria-label="TransferIQ 4-Step Workflow" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr] items-stretch gap-3 lg:gap-2">
+
+      <!-- Step 1: PLAN -->
+      <button type="button" class="step-card text-left p-4 sm:p-5 flex flex-col justify-start" data-step="1" onclick="setState(1)">
+        <span class="block text-[11px] font-bold tracking-[0.1em] uppercase mb-2.5" style="color: #4a8db7;">
+          01 PLAN
+        </span>
+        <h2 class="text-[17px] sm:text-[18px] font-bold text-[#1f2421] leading-snug mb-2">
+          Enter both train legs
+        </h2>
+        <p class="text-[12.5px] sm:text-[13px] leading-[1.5] text-[#4e5651]">
+          Origin • interchange • destination<br />
+          Train IDs • travel date • transfer time
+        </p>
+        <div class="mt-auto pt-3 flex items-center gap-1.5 text-[11px] font-semibold opacity-0 transition-opacity duration-300" data-active-badge="1" style="color: #3a759a;">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
+          Active Step: Input
+        </div>
+      </button>
+
+      <!-- Arrow 1 -> 2 -->
+      <div class="hidden lg:flex items-center justify-center px-0.5 text-[#c2beb3]">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14m-6-6l6 6-6 6" />
+        </svg>
+      </div>
+
+      <!-- Step 2: MONITOR -->
+      <button type="button" class="step-card text-left p-4 sm:p-5 flex flex-col justify-start" data-step="2" onclick="setState(2)">
+        <span class="block text-[11px] font-bold tracking-[0.1em] uppercase mb-2.5" style="color: #4f9d7a;">
+          02 MONITOR
+        </span>
+        <h2 class="text-[17px] sm:text-[18px] font-bold text-[#1f2421] leading-snug mb-2">
+          Track the evidence
+        </h2>
+        <p class="text-[12.5px] sm:text-[13px] leading-[1.5] text-[#4e5651]">
+          Timetable + latest permitted status<br />
+          Source, timestamp and freshness
+        </p>
+        <div class="mt-auto pt-3 flex items-center gap-1.5 text-[11px] font-semibold opacity-0 transition-opacity duration-300" data-active-badge="2" style="color: #3d7d60;">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
+          Active Step: Live Feed
+        </div>
+      </button>
+
+      <!-- Arrow 2 -> 3 -->
+      <div class="hidden lg:flex items-center justify-center px-0.5 text-[#c2beb3]">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14m-6-6l6 6-6 6" />
+        </svg>
+      </div>
+
+      <!-- Step 3: EVALUATE -->
+      <button type="button" class="step-card text-left p-4 sm:p-5 flex flex-col justify-start" data-step="3" onclick="setState(3)">
+        <span class="block text-[11px] font-bold tracking-[0.1em] uppercase mb-2.5" style="color: #8e6bb8;">
+          03 EVALUATE
+        </span>
+        <h2 class="text-[17px] sm:text-[18px] font-bold text-[#1f2421] leading-snug mb-2">
+          Recalculate the transfer
+        </h2>
+        <p class="text-[12.5px] sm:text-[13px] leading-[1.5] text-[#4e5651]">
+          Arrival interval → conservative slack<br />
+          SAFE • AT_RISK • MISSED_LIKELY
+        </p>
+        <div class="mt-auto pt-3 flex items-center gap-1.5 text-[11px] font-semibold opacity-0 transition-opacity duration-300" data-active-badge="3" style="color: #6d4f92;">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
+          Active Step: Slack Check
+        </div>
+      </button>
+
+      <!-- Arrow 3 -> 4 -->
+      <div class="hidden lg:flex items-center justify-center px-0.5 text-[#c2beb3]">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14m-6-6l6 6-6 6" />
+        </svg>
+      </div>
+
+      <!-- Step 4: ACT -->
+      <button type="button" class="step-card text-left p-4 sm:p-5 flex flex-col justify-start" data-step="4" onclick="setState(4)">
+        <span class="block text-[11px] font-bold tracking-[0.1em] uppercase mb-2.5" style="color: #d96b52;">
+          04 ACT
+        </span>
+        <h2 class="text-[17px] sm:text-[18px] font-bold text-[#1f2421] leading-snug mb-2">
+          Explain the next step
+        </h2>
+        <p class="text-[12.5px] sm:text-[13px] leading-[1.5] text-[#4e5651]">
+          Advisory alert + fallback services<br />
+          Only when policy says it is useful
+        </p>
+        <div class="mt-auto pt-3 flex items-center gap-1.5 text-[11px] font-semibold opacity-0 transition-opacity duration-300" data-active-badge="4" style="color: #b54d37;">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
+          Active Step: Advisory
+        </div>
+      </button>
+    </section>
+
+    <!-- Interactive 'ILLUSTRATIVE TWO-LEG TRIP' Container -->
+    <section class="w-full rounded-2xl bg-[#fcfbf8] border border-[#dad6cb] shadow-sm px-5 py-5 sm:px-8 sm:py-6 flex flex-col justify-between gap-4">
+
+      <!-- Container Header & Interactive Controls -->
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#ece9e1] pb-3.5">
+        <div class="flex items-center gap-2.5 flex-wrap">
+          <span class="text-[11px] sm:text-xs font-bold tracking-[0.12em] uppercase text-[#4e5651]">
+            ILLUSTRATIVE TWO-LEG TRIP
+          </span>
+          <span id="statePill" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#eceae3] text-[#4e5651] transition-colors duration-300">
+            State 0: Empty
+          </span>
+        </div>
+
+        <!-- Playback & Step Controls -->
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <button type="button" id="btnPrev" onclick="prevState()" class="ctrl-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#d6d2c7] bg-white text-xs font-medium text-[#2c332f]" title="Previous Step (Left Arrow)">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>
+            Prev
+          </button>
+
+          <button type="button" id="btnPlay" onclick="togglePlay()" class="ctrl-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#4a8db7] bg-[#4a8db7] text-white text-xs font-semibold hover:bg-[#3f7da3]" title="Auto-play Sequence (Space)">
+            <svg id="playIcon" class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20"><path d="M6.3 2.841A1.5 1.5 0 004 4.11V15.89a1.5 1.5 0 002.3 1.269l9.344-5.89a1.5 1.5 0 000-2.538L6.3 2.84z"/></svg>
+            <span id="playLabel">Play</span>
+          </button>
+
+          <button type="button" id="btnNext" onclick="nextState()" class="ctrl-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#d6d2c7] bg-white text-xs font-medium text-[#2c332f]" title="Next Step (Right Arrow)">
+            Next
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
+          </button>
+
+          <button type="button" onclick="setState(0)" class="ctrl-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#d6d2c7] bg-white text-xs font-medium text-[#5c635e] ml-1" title="Reset to State 0: Empty">
+            Reset
+          </button>
+        </div>
+      </div>
+
+      <!-- Advisory Alert Callout (Shown only in State 4) -->
+      <div id="advisoryBox" class="reveal-el reveal-hidden max-w-2xl mx-auto w-full rounded-xl border-2 border-[#d96b52] bg-[#fdf3f0] px-4 py-3 sm:px-5 sm:py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center gap-3">
+        <div class="flex items-start gap-2.5 flex-1">
+          <div class="shrink-0 mt-0.5 w-7 h-7 rounded-full bg-[#d96b52] text-white flex items-center justify-center pulse-coral">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"/>
+            </svg>
+          </div>
+          <div>
+            <div class="text-xs sm:text-[13px] font-bold text-[#a63421]">
+              ALERT: Transfer likely missed.
+            </div>
+            <p class="text-[11.5px] sm:text-xs text-[#592c24] mt-0.5 leading-relaxed">
+              Recommended Action: <strong>Fallback train at 10:45</strong> or alternative route provided via TransferIQ advisory.
+            </p>
+          </div>
+        </div>
+        <div class="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-[#e9b3a7] text-[10.5px] font-bold uppercase tracking-wider text-[#b5402b] self-start sm:self-center">
+          <span class="relative flex h-2 w-2">
+            <span class="dot-ping absolute inline-flex h-full w-full rounded-full bg-[#d96b52] opacity-75"></span>
+            <span class="relative inline-flex rounded-full h-2 w-2 bg-[#d96b52]"></span>
+          </span>
+          Advisory Alert Sent
+        </div>
+      </div>
+
+      <!-- Progressive Train Route Diagram -->
+      <div class="w-full px-2 sm:px-6 md:px-10 py-3 sm:py-5">
+        <div class="relative flex flex-col">
+
+          <!-- Station Titles Row (Above Track) -->
+          <div class="grid grid-cols-3 items-end mb-3 min-h-[44px]">
+            <!-- Origin -->
+            <div class="text-left sm:text-left -ml-1 sm:-ml-2 reveal-el reveal-hidden" id="labelOrigin">
+              <div class="text-sm sm:text-base font-bold tracking-[0.06em] text-[#1f2421]">HOWRAH</div>
+              <div class="text-[11px] font-medium text-[#6f7772]">Origin</div>
+            </div>
+            <!-- Interchange -->
+            <div class="text-center reveal-el reveal-hidden" id="labelInterchange">
+              <div class="text-sm sm:text-base font-bold tracking-[0.06em] text-[#1f2421]">KHARAGPUR</div>
+              <div class="text-[11px] font-medium text-[#6f7772]">Interchange</div>
+            </div>
+            <!-- Destination -->
+            <div class="text-right -mr-1 sm:-mr-2 reveal-el reveal-hidden" id="labelDest">
+              <div class="text-sm sm:text-base font-bold tracking-[0.06em] text-[#1f2421]">PURI</div>
+              <div class="text-[11px] font-medium text-[#6f7772]">Destination</div>
+            </div>
+          </div>
+
+          <!-- Horizontal Track Line + 3 Circles -->
+          <div class="relative flex items-center w-full h-10">
+            <!-- Leg 1 Track -->
+            <div id="leg1Track" class="track-segment absolute left-[18px] right-1/2 h-[7px] rounded-l-full bg-[#d3d1ca] -translate-y-0">
+              <span id="leg1Tag" class="reveal-el reveal-hidden absolute -top-6 left-1/2 -translate-x-1/2 text-[11px] font-bold tracking-wide whitespace-nowrap text-[#4a8db7]">
+                Leg 1 • Train A
+              </span>
+            </div>
+
+            <!-- Leg 2 Track -->
+            <div id="leg2Track" class="track-segment absolute left-1/2 right-[18px] h-[7px] rounded-r-full bg-[#d3d1ca]">
+              <span id="leg2Tag" class="reveal-el reveal-hidden absolute -top-6 left-1/2 -translate-x-1/2 text-[11px] font-bold tracking-wide whitespace-nowrap text-[#4f9d7a]">
+                Leg 2 • Train B
+              </span>
+              <!-- Broken Connection X Icon (States 3 & 4) -->
+              <div id="brokenX" class="broken-x opacity-0 scale-50 absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-white border-2 border-[#d9534f] text-[#d9534f] flex items-center justify-center shadow-sm">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </div>
+            </div>
+
+            <!-- Node 1: Origin -->
+            <div id="nodeOrigin" class="station-node relative z-10 w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#fcfbf8] border-[4px] border-[#c9c6be] shadow-sm"></div>
+
+            <!-- Spacer -->
+            <div class="flex-1"></div>
+
+            <!-- Node 2: Interchange -->
+            <div id="nodeInterchange" class="station-node relative z-10 w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#fcfbf8] border-[4px] border-[#c9c6be] shadow-sm"></div>
+
+            <!-- Spacer -->
+            <div class="flex-1"></div>
+
+            <!-- Node 3: Destination -->
+            <div id="nodeDest" class="station-node relative z-10 w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#fcfbf8] border-[4px] border-[#c9c6be] shadow-sm"></div>
+          </div>
+
+          <!-- Times & Evidence Row (Below Track) -->
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-4 min-h-[72px] items-start">
+            <!-- Train A Time Info -->
+            <div id="infoTrainA" class="reveal-el reveal-hidden text-left">
+              <div class="text-xs font-bold text-[#1f2421]">Train A:</div>
+              <div id="trainATimeText" class="text-xs sm:text-[13px] text-[#4e5651] mt-0.5 leading-snug">
+                Dep 07:15 → Arr 09:20
+              </div>
+            </div>
+
+            <!-- Interchange Slack / Recalculation -->
+            <div id="infoGap" class="reveal-el reveal-hidden text-left sm:text-center">
+              <!-- State 2: Scheduled Slack -->
+              <div id="gapScheduled" class="flex flex-col items-start sm:items-center">
+                <div class="flex items-center gap-1.5 text-[#7c837e]">
+                  <span class="text-xs">←</span>
+                  <span class="w-16 h-px bg-[#a3a8a4] inline-block"></span>
+                  <span class="text-xs">→</span>
+                </div>
+                <div class="text-xs font-semibold text-[#4e5651] mt-1">30 min scheduled slack</div>
+              </div>
+              <!-- State 3 & 4: Negative Slack -->
+              <div id="gapDelayed" class="hidden flex-col items-start sm:items-center">
+                <div class="text-xs font-bold text-[#b5402b]">Interchange gap recalculated</div>
+                <div class="text-[11.5px] sm:text-xs text-[#592c24] mt-0.5 leading-snug">
+                  Train B leaves at <strong>09:50</strong> → Arrival <strong>09:55</strong><br />
+                  creates <strong class="text-[#c93b2b]">negative slack (-5 min)</strong>
+                </div>
+              </div>
+            </div>
+
+            <!-- Train B Time Info -->
+            <div id="infoTrainB" class="reveal-el reveal-hidden text-left sm:text-right">
+              <div id="trainBTitle" class="text-xs font-bold text-[#1f2421]">Train B:</div>
+              <div id="trainBTimeText" class="text-xs sm:text-[13px] text-[#4e5651] mt-0.5 leading-snug">
+                Dep 09:50 → Arr 15:40
+              </div>
+            </div>
+          </div>
+
+          <!-- Bottom Dynamic Status Pill -->
+          <div class="mt-3 flex justify-center min-h-[30px]">
+            <div id="pillMonitor" class="reveal-el reveal-hidden inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#eef5f1] border border-[#c7dfd2] text-[11.5px] sm:text-xs font-medium text-[#2c5e47]">
+              <span class="w-2 h-2 rounded-full bg-[#4f9d7a]"></span>
+              Timetable + live feed: Train A running +20 min late at Santragachi
+            </div>
+
+            <div id="pillMissed" class="reveal-el reveal-hidden hidden items-center gap-2 px-4 py-1.5 rounded-full bg-[#fceceb] border border-[#eab3ad] text-xs font-bold tracking-wide text-[#b53324]">
+              <span class="w-2 h-2 rounded-full bg-[#d9534f]"></span>
+              MISSED_LIKELY (94% probability)
+            </div>
+          </div>
+
+        </div>
+      </div>
+
+      <!-- Mini Progress Dots -->
+      <div class="flex items-center justify-center gap-2 pt-1">
+        <button type="button" onclick="setState(0)" class="step-dot w-2.5 h-2.5 rounded-full transition-all" data-dot="0" aria-label="State 0: Empty"></button>
+        <button type="button" onclick="setState(1)" class="step-dot w-2.5 h-2.5 rounded-full transition-all" data-dot="1" aria-label="State 1: Plan"></button>
+        <button type="button" onclick="setState(2)" class="step-dot w-2.5 h-2.5 rounded-full transition-all" data-dot="2" aria-label="State 2: Monitor"></button>
+        <button type="button" onclick="setState(3)" class="step-dot w-2.5 h-2.5 rounded-full transition-all" data-dot="3" aria-label="State 3: Evaluate"></button>
+        <button type="button" onclick="setState(4)" class="step-dot w-2.5 h-2.5 rounded-full transition-all" data-dot="4" aria-label="State 4: Act"></button>
+      </div>
+    </section>
+
+    <!-- Bottom Row: 3 Value Cards -->
+    <section aria-label="TransferIQ Value Propositions" class="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div class="value-card p-4 sm:p-5" style="background-color: rgba(74, 141, 183, 0.08); border-top-color: #4a8db7;">
+        <h3 class="text-sm font-bold tracking-[0.06em] uppercase text-[#1f2421] mb-1.5">
+          EARLIER AWARENESS
+        </h3>
+        <p class="text-[13px] leading-relaxed text-[#4e5651]">
+          Know when the first train's arrival threatens the transfer.
+        </p>
+      </div>
+
+      <div class="value-card p-4 sm:p-5" style="background-color: rgba(217, 107, 82, 0.08); border-top-color: #d96b52;">
+        <h3 class="text-sm font-bold tracking-[0.06em] uppercase text-[#1f2421] mb-1.5">
+          ACTIONABLE OPTIONS
+        </h3>
+        <p class="text-[13px] leading-relaxed text-[#4e5651]">
+          See later services from the interchange when a fallback exists.
+        </p>
+      </div>
+
+      <div class="value-card p-4 sm:p-5" style="background-color: rgba(79, 157, 122, 0.08); border-top-color: #4f9d7a;">
+        <h3 class="text-sm font-bold tracking-[0.06em] uppercase text-[#1f2421] mb-1.5">
+          RESILIENT JOURNEY INFO
+        </h3>
+        <p class="text-[13px] leading-relaxed text-[#4e5651]">
+          Keep schedules and last-known updates available offline.
+        </p>
+      </div>
+    </section>
+
+    <!-- Product Promise & Footer -->
+    <footer class="pt-1 flex flex-col gap-5">
+      <p class="text-center text-sm sm:text-[15.5px] font-bold text-[#1f2421]">
+        The product promise: earlier, explainable warnings—with clear uncertainty and no guarantee of a connection.
+      </p>
+
+      <div class="w-full h-px bg-[#dedad0]"></div>
+
+      <div class="flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] font-semibold tracking-[0.12em] uppercase text-[#6e7570]">
+        <span>JUDGING FOCUS • IDEA &amp; IMPACT • CLEAR PASSENGER VALUE</span>
+        <span>1920 × 1080</span>
+      </div>
+    </footer>
+
+  </div>
+
+  <!-- Interactive State Controller Script -->
+  <script>
+    const STATE_META = [
+      { label: 'State 0: Empty', bg: '#eceae3', text: '#4e5651' },
+      { label: 'State 1: 01 PLAN — Legs & Stations', bg: '#e3eff6', text: '#2f6b91' },
+      { label: 'State 2: 02 MONITOR — Times & Evidence', bg: '#e4f2eb', text: '#2e6f52' },
+      { label: 'State 3: 03 EVALUATE — Delay & Recalculation', bg: '#eee8f5', text: '#604088' },
+      { label: 'State 4: 04 ACT — Advisory Alert Sent', bg: '#fae7e2', text: '#b5402b' }
+    ];
+
+    let currentState = 0;
+    let isPlaying = false;
+    let playTimer = null;
+
+    function showEl(el, visible) {
+      if (!el) return;
+      if (visible) {
+        el.classList.remove('reveal-hidden');
+        el.classList.add('reveal-visible');
+      } else {
+        el.classList.remove('reveal-visible');
+        el.classList.add('reveal-hidden');
+      }
+    }
+
+    function setState(step) {
+      currentState = Math.max(0, Math.min(4, step));
+
+      // 1. Update Top Step Cards Active Styling
+      document.querySelectorAll('.step-card').forEach(card => {
+        const s = Number(card.getAttribute('data-step'));
+        const badge = card.querySelector(`[data-active-badge="${s}"]`);
+        if (s === currentState) {
+          card.classList.add('is-active');
+          if (badge) badge.style.opacity = '1';
+        } else {
+          card.classList.remove('is-active');
+          if (badge) badge.style.opacity = '0';
+        }
+      });
+
+      // 2. Update State Pill & Prev/Next Buttons
+      const pill = document.getElementById('statePill');
+      pill.textContent = STATE_META[currentState].label;
+      pill.style.backgroundColor = STATE_META[currentState].bg;
+      pill.style.color = STATE_META[currentState].text;
+
+      document.getElementById('btnPrev').disabled = currentState === 0;
+      document.getElementById('btnNext').disabled = currentState === 4;
+
+      // 3. Update Progress Dots
+      document.querySelectorAll('.step-dot').forEach(dot => {
+        const d = Number(dot.getAttribute('data-dot'));
+        if (d === currentState) {
+          dot.style.backgroundColor = '#1f2421';
+          dot.style.transform = 'scale(1.25)';
+        } else if (d < currentState) {
+          dot.style.backgroundColor = '#8d948f';
+          dot.style.transform = 'scale(1)';
+        } else {
+          dot.style.backgroundColor = '#d6d3ca';
+          dot.style.transform = 'scale(1)';
+        }
+      });
+
+      // 4. Diagram Elements References
+      const leg1Track = document.getElementById('leg1Track');
+      const leg2Track = document.getElementById('leg2Track');
+      const nodeOrigin = document.getElementById('nodeOrigin');
+      const nodeInterchange = document.getElementById('nodeInterchange');
+      const nodeDest = document.getElementById('nodeDest');
+
+      const labelOrigin = document.getElementById('labelOrigin');
+      const labelInterchange = document.getElementById('labelInterchange');
+      const labelDest = document.getElementById('labelDest');
+      const leg1Tag = document.getElementById('leg1Tag');
+      const leg2Tag = document.getElementById('leg2Tag');
+      const brokenX = document.getElementById('brokenX');
+
+      const infoTrainA = document.getElementById('infoTrainA');
+      const infoGap = document.getElementById('infoGap');
+      const infoTrainB = document.getElementById('infoTrainB');
+      const trainATimeText = document.getElementById('trainATimeText');
+      const trainBTitle = document.getElementById('trainBTitle');
+      const trainBTimeText = document.getElementById('trainBTimeText');
+
+      const gapScheduled = document.getElementById('gapScheduled');
+      const gapDelayed = document.getElementById('gapDelayed');
+
+      const pillMonitor = document.getElementById('pillMonitor');
+      const pillMissed = document.getElementById('pillMissed');
+      const advisoryBox = document.getElementById('advisoryBox');
+
+      // Reset classes
+      leg2Track.classList.remove('track-dashed-red');
+
+      // STATE 0: EMPTY (Completely grayed out)
+      if (currentState === 0) {
+        leg1Track.style.backgroundColor = '#d3d1ca';
+        leg2Track.style.backgroundColor = '#d3d1ca';
+        nodeOrigin.style.borderColor = '#c9c6be';
+        nodeInterchange.style.borderColor = '#c9c6be';
+        nodeDest.style.borderColor = '#c9c6be';
+
+        showEl(labelOrigin, false);
+        showEl(labelInterchange, false);
+        showEl(labelDest, false);
+        showEl(leg1Tag, false);
+        showEl(leg2Tag, false);
+        showEl(infoTrainA, false);
+        showEl(infoGap, false);
+        showEl(infoTrainB, false);
+        showEl(pillMonitor, false);
+        showEl(pillMissed, false);
+        showEl(advisoryBox, false);
+
+        pillMonitor.classList.remove('hidden');
+        pillMissed.classList.add('hidden');
+        brokenX.style.opacity = '0';
+        brokenX.style.transform = 'translate(-50%, -50%) scale(0.5)';
+      }
+
+      // STATE 1: 01 PLAN (Color legs + add station names)
+      if (currentState === 1) {
+        leg1Track.style.backgroundColor = '#4a8db7';
+        leg2Track.style.backgroundColor = '#4f9d7a';
+        nodeOrigin.style.borderColor = '#4a8db7';
+        nodeInterchange.style.borderColor = '#8e6bb8';
+        nodeDest.style.borderColor = '#4f9d7a';
+
+        showEl(labelOrigin, true);
+        showEl(labelInterchange, true);
+        showEl(labelDest, true);
+        showEl(leg1Tag, true);
+        showEl(leg2Tag, true);
+        leg2Tag.textContent = 'Leg 2 • Train B';
+        leg2Tag.style.color = '#4f9d7a';
+
+        showEl(infoTrainA, false);
+        showEl(infoGap, false);
+        showEl(infoTrainB, false);
+        showEl(pillMonitor, false);
+        showEl(pillMissed, false);
+        showEl(advisoryBox, false);
+
+        pillMonitor.classList.remove('hidden');
+        pillMissed.classList.add('hidden');
+        brokenX.style.opacity = '0';
+        brokenX.style.transform = 'translate(-50%, -50%) scale(0.5)';
+      }
+
+      // STATE 2: 02 MONITOR (Add arrival/departure times + scheduled slack + live feed pill)
+      if (currentState === 2) {
+        leg1Track.style.backgroundColor = '#4a8db7';
+        leg2Track.style.backgroundColor = '#4f9d7a';
+        nodeOrigin.style.borderColor = '#4a8db7';
+        nodeInterchange.style.borderColor = '#8e6bb8';
+        nodeDest.style.borderColor = '#4f9d7a';
+
+        showEl(labelOrigin, true);
+        showEl(labelInterchange, true);
+        showEl(labelDest, true);
+        showEl(leg1Tag, true);
+        showEl(leg2Tag, true);
+        leg2Tag.textContent = 'Leg 2 • Train B';
+        leg2Tag.style.color = '#4f9d7a';
+
+        trainATimeText.innerHTML = 'Dep 07:15 → Arr 09:20';
+        trainBTitle.textContent = 'Train B:';
+        trainBTitle.className = 'text-xs font-bold text-[#1f2421]';
+        trainBTimeText.innerHTML = 'Dep 09:50 → Arr 15:40';
+
+        gapScheduled.classList.remove('hidden');
+        gapScheduled.classList.add('flex');
+        gapDelayed.classList.add('hidden');
+        gapDelayed.classList.remove('flex');
+
+        showEl(infoTrainA, true);
+        showEl(infoGap, true);
+        showEl(infoTrainB, true);
+
+        pillMonitor.classList.remove('hidden');
+        pillMissed.classList.add('hidden');
+        showEl(pillMonitor, true);
+        showEl(pillMissed, false);
+        showEl(advisoryBox, false);
+
+        brokenX.style.opacity = '0';
+        brokenX.style.transform = 'translate(-50%, -50%) scale(0.5)';
+      }
+
+      // STATE 3: 03 EVALUATE (Delay + dashed red broken leg + negative slack + MISSED_LIKELY)
+      if (currentState === 3) {
+        leg1Track.style.backgroundColor = '#4a8db7';
+        leg2Track.style.backgroundColor = 'transparent';
+        leg2Track.classList.add('track-dashed-red');
+        nodeOrigin.style.borderColor = '#4a8db7';
+        nodeInterchange.style.borderColor = '#d9534f';
+        nodeDest.style.borderColor = '#d96b52';
+
+        showEl(labelOrigin, true);
+        showEl(labelInterchange, true);
+        showEl(labelDest, true);
+        showEl(leg1Tag, true);
+        showEl(leg2Tag, true);
+        leg2Tag.textContent = 'Connection Broken';
+        leg2Tag.style.color = '#c93b2b';
+
+        trainATimeText.innerHTML = 'Dep 07:15 → <strong class="text-[#c93b2b]">Arr 09:55 (+35 min delay)</strong>';
+        trainBTitle.textContent = 'Leg 2 missed / broken';
+        trainBTitle.className = 'text-xs font-bold text-[#c93b2b]';
+        trainBTimeText.innerHTML = 'Dep 09:50 → Arr 15:40';
+
+        gapScheduled.classList.add('hidden');
+        gapScheduled.classList.remove('flex');
+        gapDelayed.classList.remove('hidden');
+        gapDelayed.classList.add('flex');
+
+        showEl(infoTrainA, true);
+        showEl(infoGap, true);
+        showEl(infoTrainB, true);
+
+        pillMonitor.classList.add('hidden');
+        pillMissed.classList.remove('hidden');
+        pillMissed.classList.add('inline-flex');
+        showEl(pillMonitor, false);
+        showEl(pillMissed, true);
+        showEl(advisoryBox, false);
+
+        brokenX.style.opacity = '1';
+        brokenX.style.transform = 'translate(-50%, -50%) scale(1)';
+      }
+
+      // STATE 4: 04 ACT (Keep broken state + show Advisory Alert Sent callout)
+      if (currentState === 4) {
+        leg1Track.style.backgroundColor = '#4a8db7';
+        leg2Track.style.backgroundColor = 'transparent';
+        leg2Track.classList.add('track-dashed-red');
+        nodeOrigin.style.borderColor = '#4a8db7';
+        nodeInterchange.style.borderColor = '#d96b52';
+        nodeDest.style.borderColor = '#d96b52';
+
+        showEl(labelOrigin, true);
+        showEl(labelInterchange, true);
+        showEl(labelDest, true);
+        showEl(leg1Tag, true);
+        showEl(leg2Tag, true);
+        leg2Tag.textContent = 'Fallback Ready: 10:45';
+        leg2Tag.style.color = '#b5402b';
+
+        trainATimeText.innerHTML = 'Dep 07:15 → <strong class="text-[#c93b2b]">Arr 09:55 (+35 min delay)</strong>';
+        trainBTitle.textContent = 'Leg 2 missed / broken';
+        trainBTitle.className = 'text-xs font-bold text-[#c93b2b]';
+        trainBTimeText.innerHTML = 'Dep 09:50 → Arr 15:40';
+
+        gapScheduled.classList.add('hidden');
+        gapScheduled.classList.remove('flex');
+        gapDelayed.classList.remove('hidden');
+        gapDelayed.classList.add('flex');
+
+        showEl(infoTrainA, true);
+        showEl(infoGap, true);
+        showEl(infoTrainB, true);
+
+        pillMonitor.classList.add('hidden');
+        pillMissed.classList.remove('hidden');
+        pillMissed.classList.add('inline-flex');
+        showEl(pillMonitor, false);
+        showEl(pillMissed, true);
+        showEl(advisoryBox, true);
+
+        brokenX.style.opacity = '1';
+        brokenX.style.transform = 'translate(-50%, -50%) scale(1)';
+      }
+    }
+
+    function nextState() {
+      if (currentState < 4) setState(currentState + 1);
+    }
+
+    function prevState() {
+      if (currentState > 0) setState(currentState - 1);
+    }
+
+    function stopPlay() {
+      isPlaying = false;
+      clearInterval(playTimer);
+      playTimer = null;
+      document.getElementById('playLabel').textContent = 'Play';
+      document.getElementById('playIcon').innerHTML = '<path d="M6.3 2.841A1.5 1.5 0 004 4.11V15.89a1.5 1.5 0 002.3 1.269l9.344-5.89a1.5 1.5 0 000-2.538L6.3 2.84z"/>';
+    }
+
+    function togglePlay() {
+      if (isPlaying) {
+        stopPlay();
+        return;
+      }
+      isPlaying = true;
+      document.getElementById('playLabel').textContent = 'Pause';
+      document.getElementById('playIcon').innerHTML = '<path d="M5.75 3a.75.75 0 00-.75.75v12.5c0 .414.336.75.75.75h1.5a.75.75 0 00.75-.75V3.75A.75.75 0 007.25 3h-1.5zM12.75 3a.75.75 0 00-.75.75v12.5c0 .414.336.75.75.75h1.5a.75.75 0 00.75-.75V3.75a.75.75 0 00-.75-.75h-1.5z"/>';
+
+      if (currentState === 4) {
+        setState(0);
+      }
+
+      playTimer = setInterval(() => {
+        if (currentState < 4) {
+          setState(currentState + 1);
+        } else {
+          setState(0);
+        }
+      }, 2400);
+    }
+
+    // Keyboard shortcuts: Left/Right arrows, Space to Play/Pause
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight') {
+        stopPlay();
+        nextState();
+      } else if (e.key === 'ArrowLeft') {
+        stopPlay();
+        prevState();
+      } else if (e.code === 'Space' && e.target.tagName !== 'BUTTON') {
+        e.preventDefault();
+        togglePlay();
+      }
+    });
+
+    // Initialize in State 0 (Empty) on load
+    window.onload = function () {
+      setState(0);
+    };
+  </script>
+</body>
+</html>

@@ -5,6 +5,19 @@
 
 A practical reference of useful `git` commands for collaborating smoothly across the TransferIQ frontend, backend, and AWS CDK modules.
 
+## Contents
+
+- [1. Repository Setup & Inspection](#1-repository-setup--inspection)
+- [2. Branching & Daily Sync](#2-branching--daily-sync)
+- [3. Inspecting Changes, Staging & Committing](#3-inspecting-changes-staging--committing)
+- [4. Pushing, Pulling & Staying Up to Date](#4-pushing-pulling--staying-up-to-date)
+- [5. Stashing Work in Progress](#5-stashing-work-in-progress)
+- [6. Viewing History & Finding Bugs](#6-viewing-history--finding-bugs)
+- [7. Resolving Merge / Rebase Conflicts](#7-resolving-merge--rebase-conflicts)
+- [8. Undoing Mistakes Safely](#8-undoing-mistakes-safely)
+- [9. Tags & Branch Cleanup](#9-tags--branch-cleanup)
+- [10. Safety Rules for TransferIQ](#10-safety-rules-for-transferiq)
+
 ---
 
 ## 1. Repository Setup & Inspection

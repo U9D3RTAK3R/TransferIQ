@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TransferIQ — Slide 02: End-to-End AWS Architecture</title>
+  <!-- Load Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Newsreader (Editorial Serif), Inter (Clean Sans), JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+
+  <style>
+    :root {
+      --bg-cream: #F7F6F0;
+      --surface: #FCFBF8;
+      --border-subtle: #E0DED4;
+      --ink: #1C1F1E;
+      --ink-muted: #5A625E;
+
+      /* TransferIQ Deck Accents */
+      --sage: #4F8A6B;
+      --sage-light: #B8D4C4;
+      --sage-top: #DCEBE2;
+      --sage-side: #8EB8A0;
+
+      --violet: #7B61A8;
+      --violet-light: #CBBCE2;
+      --violet-top: #E6DEF3;
+      --violet-side: #A58ECC;
+
+      --amber: #C97B4B;
+      --amber-light: #E8C3AA;
+      --amber-top: #F5E3D6;
+      --amber-side: #D89D76;
+
+      --steel: #4A7B9D;
+      --steel-light: #B5CEDE;
+      --steel-top: #DAE8F1;
+      --steel-side: #7FA8C4;
+    }
+
+    body {
+      background-color: var(--bg-cream);
+      color: var(--ink);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-image: radial-gradient(rgba(28, 31, 30, 0.028) 1px, transparent 0);
+      background-size: 24px 24px;
+      margin: 0;
+      padding: 0;
+    }
+
+    .font-serif-display {
+      font-family: 'Newsreader', Georgia, serif;
+    }
+
+    .font-mono-code {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    }
+
+    /* Scenario Control Pills */
+    .flow-btn {
+      transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .flow-btn:hover:not(.is-active) {
+      background-color: #EFECE4;
+      border-color: #C7C3B7;
+    }
+    .flow-btn.is-active {
+      background-color: var(--ink);
+      color: #FFFFFF;
+      border-color: var(--ink);
+      box-shadow: 0 3px 10px -2px rgba(28, 31, 30, 0.22);
+    }
+
+    /* Isometric SVG Node Transitions */
+    .iso-node {
+      cursor: pointer;
+      transition: opacity 0.3s ease, filter 0.3s ease;
+    }
+    .iso-node:hover {
+      filter: drop-shadow(0 8px 14px rgba(28, 31, 30, 0.14));
+    }
+    .iso-node.is-selected {
+      filter: drop-shadow(0 12px 20px rgba(28, 31, 30, 0.22));
+    }
+    .iso-node.is-dimmed {
+      opacity: 0.35;
+    }
+
+    /* SVG Path Highlighting */
+    .conn-path {
+      transition: opacity 0.35s ease, stroke 0.3s ease, stroke-width 0.3s ease;
+    }
+    .conn-path.is-dimmed {
+      opacity: 0.2;
+    }
+    .conn-label {
+      transition: opacity 0.35s ease;
+    }
+    .conn-label.is-dimmed {
+      opacity: 0.25;
+    }
+
+    /* Animated Packet Glow */
+    .packet-circle {
+      filter: drop-shadow(0 0 5px rgba(201, 123, 75, 0.75));
+      transition: opacity 0.2s ease;
+    }
+
+    /* Dashed Ambient Flow */
+    @keyframes dash-drift {
+      to { stroke-dashoffset: -28; }
+    }
+    .dash-drift {
+      animation: dash-drift 1.8s linear infinite;
+    }
+
+    /* Supporting layer toggle */
+    .support-layer {
+      transition: opacity 0.35s ease;
+    }
+    .support-layer.is-hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col justify-between px-4 py-5 sm:px-8 lg:px-12">
+
+  <!-- Main Slide Container -->
+  <div class="w-full max-w-[1280px] mx-auto flex flex-col gap-4">
+
+    <!-- 1. TOP HEADER BAR -->
+    <header class="flex flex-col gap-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <span class="font-mono-code text-[11px] font-semibold tracking-[0.14em] uppercase text-[#5A625E]">
+          02 / BUILT ON AWS, END TO END
+        </span>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <nav aria-label="Presentation slides" class="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+            <a href="main.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#1c1f1e] hover:bg-[#efece4] transition-colors">Overview</a>
+            <a href="01.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#1c1f1e] hover:bg-[#efece4] transition-colors">01 Why</a>
+            <a href="02.html" aria-current="page" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#1c1f1e] bg-[#1c1f1e] text-white">02 AWS</a>
+            <a href="03.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#1c1f1e] hover:bg-[#efece4] transition-colors">03 Risk</a>
+            <a href="04.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#1c1f1e] hover:bg-[#efece4] transition-colors">04 Offline</a>
+            <a href="05.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#1c1f1e] hover:bg-[#efece4] transition-colors">05 Pipeline</a>
+          </nav>
+          <span class="hidden sm:inline text-[#CBC7BC] mx-0.5">|</span>
+          <span class="font-mono-code text-[11px] font-semibold tracking-[0.14em] uppercase text-[#5A625E]">
+            TRANSFERIQ / 02
+          </span>
+        </div>
+      </div>
+
+      <div>
+        <h1 class="font-serif-display text-3xl sm:text-4xl lg:text-[42px] font-medium tracking-[-0.015em] leading-[1.12] text-[#1C1F1E]">
+          How TransferIQ’s backend &amp; AWS services interact
+        </h1>
+        <p class="mt-1.5 text-sm sm:text-[15.5px] text-[#5A625E]">
+          Not just isolated boxes—every scheduled poll, ingestion, evaluation, and alert flows through a decoupled serverless loop.
+        </p>
+      </div>
+
+      <div class="w-full h-px bg-[#E0DED4] mt-1"></div>
+    </header>
+
+    <!-- 2. INTERACTIVE FLOW SCENARIO CONTROL BAR -->
+    <section aria-label="Architecture Flow Controls" class="w-full max-w-[1180px] mx-auto rounded-2xl bg-[#FCFBF8] border border-[#E0DED4] p-2 sm:p-2.5 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button type="button" data-flow="full" onclick="setFlow('full')" class="flow-btn is-active px-3 py-1.5 rounded-xl border border-[#DEDAD0] bg-white text-xs font-semibold text-[#1C1F1E]">
+          Full Loop (Auto)
+        </button>
+        <button type="button" data-flow="ingest" onclick="setFlow('ingest')" class="flow-btn px-3 py-1.5 rounded-xl border border-[#DEDAD0] bg-white text-xs font-semibold text-[#3C433F]">
+          1. Ingest &amp; Store
+        </button>
+        <button type="button" data-flow="evaluate" onclick="setFlow('evaluate')" class="flow-btn px-3 py-1.5 rounded-xl border border-[#DEDAD0] bg-white text-xs font-semibold text-[#3C433F]">
+          2. Evaluate Risk
+        </button>
+        <button type="button" data-flow="alert" onclick="setFlow('alert')" class="flow-btn px-3 py-1.5 rounded-xl border border-[#DEDAD0] bg-white text-xs font-semibold text-[#3C433F]">
+          3. Alert &amp; Notify
+        </button>
+        <button type="button" data-flow="sync" onclick="setFlow('sync')" class="flow-btn px-3 py-1.5 rounded-xl border border-[#DEDAD0] bg-white text-xs font-semibold text-[#3C433F]">
+          4. Offline Sync
+        </button>
+      </div>
+
+      <div class="flex items-center gap-2 border-t lg:border-t-0 lg:border-l border-[#EAE7DD] pt-2 lg:pt-0 lg:pl-3">
+        <button type="button" id="btnToggleSupport" onclick="toggleSupportLayer()" class="px-2.5 py-1.5 rounded-lg border border-[#D4D0C5] bg-white text-[11px] font-semibold text-[#4A534E] hover:bg-[#EFECE4] transition-colors">
+          SQS / Step Fn: ON
+        </button>
+        <button type="button" id="btnPlayPause" onclick="togglePlayPause()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#4A7B9D] bg-[#4A7B9D] text-white text-[11px] font-semibold hover:bg-[#3B6684] transition-colors">
+          <span id="playPauseLabel">Pause</span>
+        </button>
+        <button type="button" onclick="resetDiagram()" class="px-2.5 py-1.5 rounded-lg border border-[#D4D0C5] bg-white text-[11px] font-semibold text-[#5A625E] hover:bg-[#EFECE4] transition-colors">
+          Reset
+        </button>
+      </div>
+    </section>
+
+    <!-- 3. CENTERED, BALANCED ISOMETRIC SVG ARCHITECTURE DIAGRAM -->
+    <section aria-label="Interactive Isometric Architecture Diagram" class="w-full max-w-[1180px] mx-auto rounded-2xl bg-[#FCFBF8] border border-[#E0DED4] shadow-sm px-2 py-3 sm:px-5 sm:py-4 overflow-hidden">
+      <div class="w-full flex items-center justify-center">
+        <svg id="archSvg" viewBox="0 0 1100 500" style="width: 100%; height: auto; display: block;" class="max-w-[1100px] select-none" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <!-- Soft Arrowhead Markers -->
+            <marker id="arrowSage" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#4F8A6B" />
+            </marker>
+            <marker id="arrowSteel" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#4A7B9D" />
+            </marker>
+            <marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#7B61A8" />
+            </marker>
+            <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#C97B4B" />
+            </marker>
+          </defs>
+
+          <!-- Subtle Centered Architectural Guide Grid -->
+          <g opacity="0.45">
+            <rect x="24" y="18" width="1052" height="464" rx="18" fill="none" stroke="#E8E5DB" stroke-width="1" stroke-dasharray="4 6" />
+          </g>
+
+          <!-- ============================================================ -->
+          <!-- CONNECTING PATHS (Backend & System Interactions)             -->
+          <!-- ============================================================ -->
+
+          <!-- Path 1: EventBridge (180,175) -> Lambda Core (550,260) -->
+          <path id="path-eb-lambda" class="conn-path" data-flows="full ingest evaluate"
+                d="M 224 185 C 325 208, 415 232, 496 250"
+                fill="none" stroke="#4F8A6B" stroke-width="2.2" marker-end="url(#arrowSage)" />
+
+          <!-- Path 2: Lambda Core (550,260) -> DynamoDB (760,110) -->
+          <path id="path-lambda-ddb" class="conn-path" data-flows="full ingest evaluate alert sync"
+                d="M 594 226 C 642 192, 682 162, 720 132"
+                fill="none" stroke="#4A7B9D" stroke-width="2.2" marker-end="url(#arrowSteel)" />
+
+          <!-- Path 3: DynamoDB (760,110) -> Lambda Core (550,260) -->
+          <path id="path-ddb-lambda" class="conn-path" data-flows="full evaluate alert sync"
+                d="M 730 144 C 692 174, 652 204, 604 238"
+                fill="none" stroke="#4A7B9D" stroke-width="1.8" stroke-dasharray="5 5" class="dash-drift" marker-end="url(#arrowSteel)" />
+
+          <!-- Path 4: Lambda Core (550,260) -> Amazon SNS (900,260) -->
+          <path id="path-lambda-sns" class="conn-path" data-flows="full alert"
+                d="M 604 260 L 852 260"
+                fill="none" stroke="#C97B4B" stroke-width="2.2" marker-end="url(#arrowAmber)" />
+
+          <!-- Path 5: Amazon SNS (900,260) -> Passenger PWA (550,415) -->
+          <path id="path-sns-you" class="conn-path" data-flows="full alert"
+                d="M 862 296 C 788 362, 694 402, 598 414"
+                fill="none" stroke="#C97B4B" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrowAmber)" />
+
+          <!-- Path 6: Passenger PWA (550,415) <-> Lambda Core (550,260) -->
+          <path id="path-you-lambda" class="conn-path" data-flows="full sync"
+                d="M 550 374 L 550 314"
+                fill="none" stroke="#7B61A8" stroke-width="2.2" marker-end="url(#arrowViolet)" marker-start="url(#arrowViolet)" />
+
+          <!-- ============================================================ -->
+          <!-- CONNECTION INTERACTION LABELS (Crisp, non-overlapping pills) -->
+          <!-- ============================================================ -->
+
+          <!-- Label: EB -> Lambda -->
+          <g class="conn-label" data-flows="full ingest evaluate" transform="translate(362, 194)">
+            <rect x="-86" y="-16" width="172" height="32" rx="8" fill="#FCFBF8" stroke="#D5E3DA" stroke-width="1" />
+            <text x="0" y="-2" text-anchor="middle" font-size="9.5" font-weight="700" fill="#3B6E53" font-family="JetBrains Mono, monospace">rate(3m) + TrainStatusUpdated</text>
+            <text x="0" y="10" text-anchor="middle" font-size="8.5" fill="#5A625E" font-family="Inter, sans-serif">Trigger poll &amp; route event</text>
+          </g>
+
+          <!-- Label: Lambda <-> DynamoDB -->
+          <g class="conn-label" data-flows="full ingest evaluate alert sync" transform="translate(698, 196)">
+            <rect x="-82" y="-16" width="164" height="32" rx="8" fill="#FCFBF8" stroke="#CBDCE6" stroke-width="1" />
+            <text x="0" y="-2" text-anchor="middle" font-size="9.5" font-weight="700" fill="#366280" font-family="JetBrains Mono, monospace">Obs • Trips • Dedup</text>
+            <text x="0" y="10" text-anchor="middle" font-size="8.5" fill="#5A625E" font-family="Inter, sans-serif">PutItem / Query latest state</text>
+          </g>
+
+          <!-- Label: Lambda -> SNS -->
+          <g class="conn-label" data-flows="full alert" transform="translate(728, 250)">
+            <rect x="-78" y="-15" width="156" height="30" rx="8" fill="#FCFBF8" stroke="#E8CFC0" stroke-width="1" />
+            <text x="0" y="-1" text-anchor="middle" font-size="9.5" font-weight="700" fill="#A65E33" font-family="JetBrains Mono, monospace">Publish Advisory Alert</text>
+            <text x="0" y="10" text-anchor="middle" font-size="8.5" fill="#5A625E" font-family="Inter, sans-serif">Passes policy &amp; cooldown</text>
+          </g>
+
+          <!-- Label: SNS -> You -->
+          <g class="conn-label" data-flows="full alert" transform="translate(756, 376)">
+            <rect x="-88" y="-12" width="176" height="24" rx="12" fill="#F5E3D6" stroke="#E3C1AA" stroke-width="1" />
+            <text x="0" y="3" text-anchor="middle" font-size="9.5" font-weight="600" fill="#8C4921" font-family="Inter, sans-serif">Push • Email • Verified SMS</text>
+          </g>
+
+          <!-- Label: You <-> Lambda -->
+          <g class="conn-label" data-flows="full sync" transform="translate(454, 348)">
+            <rect x="-84" y="-15" width="168" height="30" rx="8" fill="#FCFBF8" stroke="#D9CDE9" stroke-width="1" />
+            <text x="0" y="-1" text-anchor="middle" font-size="9.5" font-weight="700" fill="#5F458A" font-family="JetBrains Mono, monospace">POST / PATCH /trips/{id}</text>
+            <text x="0" y="10" text-anchor="middle" font-size="8.5" fill="#5A625E" font-family="Inter, sans-serif">Offline Trip Pack sync</text>
+          </g>
+
+          <!-- ============================================================ -->
+          <!-- OPTIONAL SUPPORTING LAYER (SQS + DLQ & Step Functions -> S3) -->
+          <!-- ============================================================ -->
+          <g id="supportLayer" class="support-layer">
+            <!-- SQS + DLQ Badge below EB -> Lambda path -->
+            <g transform="translate(362, 248)">
+              <rect x="-46" y="-11" width="92" height="22" rx="6" fill="#FFFFFF" stroke="#4F8A6B" stroke-width="1" stroke-dasharray="3 2" />
+              <text x="0" y="3" text-anchor="middle" font-size="9" font-weight="700" fill="#3B6E53" font-family="JetBrains Mono, monospace">SQS + DLQ</text>
+            </g>
+
+            <!-- Step Functions + S3 Badge above-left of Lambda Core -->
+            <line x1="530" y1="208" x2="478" y2="118" stroke="#7B61A8" stroke-width="1.5" stroke-dasharray="4 4" />
+            <g transform="translate(460, 92)">
+              <rect x="-88" y="-22" width="176" height="44" rx="10" fill="#FFFFFF" stroke="#CBBCE2" stroke-width="1.3" stroke-dasharray="4 3" />
+              <text x="0" y="-5" text-anchor="middle" font-size="9.5" font-weight="700" fill="#5F458A" font-family="JetBrains Mono, monospace">Step Functions + S3</text>
+              <text x="0" y="10" text-anchor="middle" font-size="8.5" fill="#5A625E" font-family="Inter, sans-serif">Fallback search • Retry/Catch</text>
+            </g>
+          </g>
+
+          <!-- ============================================================ -->
+          <!-- 5 CENTERED ISOMETRIC 3D CUBES                                -->
+          <!-- ============================================================ -->
+
+          <!-- NODE 1: EventBridge (Left: center x=180, y=175) -->
+          <g id="node-eventbridge" class="iso-node" data-node="eventbridge" data-flows="full ingest evaluate" onclick="selectNode('eventbridge')" transform="translate(180, 175)">
+            <ellipse cx="0" cy="40" rx="40" ry="12" fill="rgba(28,31,30,0.08)" />
+            <polygon points="0,4 -42,-20 -42,24 0,48" fill="#B8D4C4" stroke="#4F8A6B" stroke-width="1.6" stroke-linejoin="round" />
+            <polygon points="0,4 42,-20 42,24 0,48" fill="#8EB8A0" stroke="#4F8A6B" stroke-width="1.6" stroke-linejoin="round" />
+            <polygon points="0,-44 42,-20 0,4 -42,-20" fill="#DCEBE2" stroke="#4F8A6B" stroke-width="1.6" stroke-linejoin="round" />
+            <text x="0" y="-68" text-anchor="middle" font-size="14" font-weight="800" fill="#1C1F1E" font-family="Inter, sans-serif">EventBridge</text>
+            <text x="0" y="-52" text-anchor="middle" font-size="10.5" font-weight="500" fill="#4F8A6B" font-family="JetBrains Mono, monospace">Scheduler + Event Bus</text>
+          </g>
+
+          <!-- NODE 2: Lambda Core (DEAD CENTER: x=550, y=260) -->
+          <g id="node-lambda" class="iso-node" data-node="lambda" data-flows="full ingest evaluate alert sync" onclick="selectNode('lambda')" transform="translate(550, 260)">
+            <!-- Focal Halo Ring -->
+            <ellipse cx="0" cy="6" rx="74" ry="62" fill="rgba(123,97,168,0.07)" stroke="rgba(123,97,168,0.22)" stroke-width="1.2" stroke-dasharray="4 4" />
+            <ellipse cx="0" cy="46" rx="54" ry="16" fill="rgba(123,97,168,0.12)" />
+            <polygon points="0,4 -50,-23 -50,27 0,54" fill="#CBBCE2" stroke="#7B61A8" stroke-width="1.8" stroke-linejoin="round" />
+            <polygon points="0,4 50,-23 50,27 0,54" fill="#A58ECC" stroke="#7B61A8" stroke-width="1.8" stroke-linejoin="round" />
+            <polygon points="0,-50 50,-23 0,4 -50,-23" fill="#E6DEF3" stroke="#7B61A8" stroke-width="1.8" stroke-linejoin="round" />
+            <text x="0" y="-66" text-anchor="middle" font-size="14.5" font-weight="800" fill="#1C1F1E" font-family="Inter, sans-serif">Lambda Core</text>
+            <text x="0" y="-51" text-anchor="middle" font-size="10" font-weight="600" fill="#6B5199" font-family="JetBrains Mono, monospace">Ingestion • Evaluator • Policy</text>
+          </g>
+
+          <!-- NODE 3: DynamoDB (Upper-Right: center x=760, y=110) -->
+          <g id="node-dynamodb" class="iso-node" data-node="dynamodb" data-flows="full ingest evaluate alert sync" onclick="selectNode('dynamodb')" transform="translate(760, 110)">
+            <ellipse cx="0" cy="40" rx="40" ry="12" fill="rgba(28,31,30,0.08)" />
+            <polygon points="0,4 -42,-20 -42,24 0,48" fill="#B5CEDE" stroke="#4A7B9D" stroke-width="1.6" stroke-linejoin="round" />
+            <polygon points="0,4 42,-20 42,24 0,48" fill="#7FA8C4" stroke="#4A7B9D" stroke-width="1.6" stroke-linejoin="round" />
+            <polygon points="0,-44 42,-20 0,4 -42,-20" fill="#DAE8F1" stroke="#4A7B9D" stroke-width="1.6" stroke-linejoin="round" />
+            <text x="0" y="-68" text-anchor="middle" font-size="14" font-weight="800" fill="#1C1F1E" font-family="Inter, sans-serif">DynamoDB</text>
+            <text x="0" y="-52" text-anchor="middle" font-size="10.5" font-weight="500" fill="#4A7B9D" font-family="JetBrains Mono, monospace">Obs • Trips • AlertDedup</text>
+          </g>
+
+          <!-- NODE 4: Amazon SNS (Right: center x=900, y=260) -->
+          <g id="node-sns" class="iso-node" data-node="sns" data-flows="full alert" onclick="selectNode('sns')" transform="translate(900, 260)">
+            <ellipse cx="0" cy="40" rx="40" ry="12" fill="rgba(28,31,30,0.08)" />
+            <polygon points="0,4 -42,-20 -42,24 0,48" fill="#E8C3AA" stroke="#C97B4B" stroke-width="1.6" stroke-linejoin="round" />
+            <polygon points="0,4 42,-20 42,24 0,48" fill="#D89D76" stroke="#C97B4B" stroke-width="1.6" stroke-linejoin="round" />
+            <polygon points="0,-44 42,-20 0,4 -42,-20" fill="#F5E3D6" stroke="#C97B4B" stroke-width="1.6" stroke-linejoin="round" />
+            <text x="0" y="-66" text-anchor="middle" font-size="14" font-weight="800" fill="#1C1F1E" font-family="Inter, sans-serif">Amazon SNS</text>
+            <text x="0" y="-50" text-anchor="middle" font-size="10" font-weight="500" fill="#A65E33" font-family="JetBrains Mono, monospace">Explainable Alert Fan-Out</text>
+          </g>
+
+          <!-- NODE 5: Passenger / PWA (Bottom-Center: center x=550, y=415) -->
+          <g id="node-you" class="iso-node" data-node="you" data-flows="full alert sync" onclick="selectNode('you')" transform="translate(550, 415)">
+            <ellipse cx="0" cy="36" rx="38" ry="11" fill="rgba(28,31,30,0.08)" />
+            <polygon points="0,4 -38,-18 -38,22 0,44" fill="#CBBCE2" stroke="#7B61A8" stroke-width="1.6" stroke-linejoin="round" />
+            <polygon points="0,4 38,-18 38,22 0,44" fill="#A58ECC" stroke="#7B61A8" stroke-width="1.6" stroke-linejoin="round" />
+            <polygon points="0,-40 38,-18 0,4 -38,-18" fill="#E6DEF3" stroke="#7B61A8" stroke-width="1.6" stroke-linejoin="round" />
+            <text x="0" y="60" text-anchor="middle" font-size="13.5" font-weight="800" fill="#1C1F1E" font-family="Inter, sans-serif">You (PWA)</text>
+            <text x="0" y="74" text-anchor="middle" font-size="10" font-weight="500" fill="#6B5199" font-family="JetBrains Mono, monospace">Trip Builder • IndexedDB</text>
+          </g>
+
+          <!-- ============================================================ -->
+          <!-- ANIMATED FLOW PACKETS (Driven by JS requestAnimationFrame)   -->
+          <!-- ============================================================ -->
+          <g id="packetsLayer">
+            <circle id="pkt-eb-lambda" class="packet-circle" r="5.5" fill="#4F8A6B" stroke="#FFFFFF" stroke-width="1.8" opacity="0" />
+            <circle id="pkt-lambda-ddb" class="packet-circle" r="5.5" fill="#4A7B9D" stroke="#FFFFFF" stroke-width="1.8" opacity="0" />
+            <circle id="pkt-ddb-lambda" class="packet-circle" r="5" fill="#4A7B9D" stroke="#FFFFFF" stroke-width="1.5" opacity="0" />
+            <circle id="pkt-lambda-sns" class="packet-circle" r="5.5" fill="#C97B4B" stroke="#FFFFFF" stroke-width="1.8" opacity="0" />
+            <circle id="pkt-sns-you" class="packet-circle" r="5.5" fill="#C97B4B" stroke="#FFFFFF" stroke-width="1.8" opacity="0" />
+            <circle id="pkt-you-lambda" class="packet-circle" r="5.5" fill="#7B61A8" stroke="#FFFFFF" stroke-width="1.8" opacity="0" />
+          </g>
+        </svg>
+      </div>
+    </section>
+
+    <!-- 4. INTERACTIVE NODE & CONNECTION INSPECTOR BAR -->
+    <section aria-label="Node Interaction Inspector" class="w-full max-w-[1180px] mx-auto rounded-2xl bg-[#1C1F1E] text-[#EAECEB] border border-[#323836] shadow-sm overflow-hidden">
+      <div class="px-5 py-2.5 bg-[#151817] border-b border-[#2D3331] flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2.5">
+          <span id="inspDot" class="w-2.5 h-2.5 rounded-full bg-[#7B61A8]"></span>
+          <span class="font-mono-code text-[11px] font-bold tracking-[0.12em] uppercase text-[#C7CFCC]">
+            Interaction Inspector — Click any isometric cube above
+          </span>
+        </div>
+        <span id="inspActiveTag" class="font-mono-code text-[10.5px] px-2.5 py-0.5 rounded-full bg-[#2A302E] text-[#B8D4C4] border border-[#3C4642]">
+          Selected: Lambda Core
+        </span>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#2D3331]">
+        <!-- Col 1: AWS Service & Role -->
+        <div class="p-4">
+          <div class="font-mono-code text-[9.5px] font-bold uppercase tracking-wider text-[#8C9691] mb-1">
+            AWS Service &amp; Role
+          </div>
+          <div id="inspService" class="text-[13.5px] font-bold text-white">Lambda Core</div>
+          <p id="inspRole" class="mt-1 text-[11.5px] text-[#BDC6C2] leading-snug">
+            Runs Ingestion adapter, Connection Evaluator slack math, and Alert Policy checks.
+          </p>
+        </div>
+
+        <!-- Col 2: Backend Module / Endpoint -->
+        <div class="p-4">
+          <div class="font-mono-code text-[9.5px] font-bold uppercase tracking-wider text-[#8C9691] mb-1">
+            Backend Module / Route
+          </div>
+          <div id="inspModule" class="font-mono-code text-[11.5px] font-semibold text-[#CBBCE2] break-words">
+            services/ingestion &amp; connection-engine
+          </div>
+          <div id="inspRoute" class="mt-1 font-mono-code text-[10.5px] text-[#9AA6A0]">
+            POST /trips • PATCH /trips/{id}
+          </div>
+        </div>
+
+        <!-- Col 3: Inbound / Outbound Contract -->
+        <div class="p-4">
+          <div class="font-mono-code text-[9.5px] font-bold uppercase tracking-wider text-[#8C9691] mb-1">
+            Data Contract / Key Schema
+          </div>
+          <pre id="inspContract" class="font-mono-code text-[10.5px] leading-[1.45] text-[#DCE4DF] bg-[#141716] border border-[#2C3230] rounded-lg p-2 overflow-x-auto">slack = dep - arr_latest - minXfer</pre>
+        </div>
+
+        <!-- Col 4: Failure / Resilience Note -->
+        <div class="p-4">
+          <div class="font-mono-code text-[9.5px] font-bold uppercase tracking-wider text-[#8C9691] mb-1">
+            Failure &amp; Resilience
+          </div>
+          <p id="inspResilience" class="text-[11.5px] text-[#E8C3AA] leading-snug">
+            Bounded retries with exponential backoff; persistent failures route safely to SQS Dead-Letter Queue.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. FOOTER BAR -->
+    <footer class="w-full max-w-[1180px] mx-auto pt-1 flex flex-col gap-2.5">
+      <div class="w-full h-px bg-[#E0DED4]"></div>
+      <div class="flex flex-col sm:flex-row items-center justify-between gap-2 font-mono-code text-[10.5px] font-semibold tracking-[0.12em] uppercase text-[#5A625E]">
+        <span>CENTERED ARCHITECTURE VIEW • INTERACTIVE BACKEND FLOW</span>
+        <span>TRANSFERIQ / 02 • 1920 × 1080</span>
+      </div>
+    </footer>
+
+  </div>
+
+  <!-- Interactive Animation & Inspector Engine -->
+  <script>
+    const NODE_DATA = {
+      eventbridge: {
+        name: 'EventBridge (Scheduler + Bus)',
+        dot: '#4F8A6B',
+        role: 'Triggers periodic train status polls every 2–5 minutes and routes TrainStatusUpdated events.',
+        module: 'infra/cdk/events-stack.ts',
+        route: 'rate(3 minutes) → EventBus',
+        contract: 'detail-type: "TrainStatusUpdated"\nsource: "transferiq.ingestion"',
+        resilience: 'SQS queue + Dead-Letter Queue buffer bursts and catch failed deliveries without data loss.'
+      },
+      lambda: {
+        name: 'Lambda Core',
+        dot: '#7B61A8',
+        role: 'Runs Ingestion adapter, Connection Evaluator slack math, and Alert Policy checks.',
+        module: 'services/ingestion & connection-engine',
+        route: 'POST /trips • PATCH /trips/{id}',
+        contract: 'slack = dep - arr_latest - minXfer',
+        resilience: 'Bounded retries with exponential backoff; persistent failures route safely to SQS Dead-Letter Queue.'
+      },
+      dynamodb: {
+        name: 'DynamoDB (Operational Store)',
+        dot: '#4A7B9D',
+        role: 'Stores shared train observations separately from user trips and alert deduplication locks.',
+        module: 'packages/domain/models',
+        route: 'TrainObservations • Trips • AlertDedup',
+        contract: 'PK: TRAIN#12301#DATE#2026-12-18\nSK: SOURCE#official#TS#...',
+        resilience: 'TTL auto-expires stale observations & dedupe records 24h after journey completion.'
+      },
+      sns: {
+        name: 'Amazon SNS (Fan-Out)',
+        dot: '#C97B4B',
+        role: 'Publishes explainable advisory alerts to configured Web Push, Email, and verified SMS channels.',
+        module: 'services/notifications',
+        route: 'arn:aws:sns:transferiq-alerts',
+        contract: '{ reason, source, ageMins, slack,\n  fallbackTrain: "12953 @ 16:10" }',
+        resilience: 'Guarded by AlertDeduplication cooldowns & quiet hours so passengers are never spammed.'
+      },
+      you: {
+        name: 'You (Passenger PWA + IndexedDB)',
+        dot: '#7B61A8',
+        role: 'Two-leg Trip Builder, Offline Trip Pack storage, and conflict-safe edit reconciliation.',
+        module: 'apps/web (React + TS PWA)',
+        route: 'Service Worker + IndexedDB v4',
+        contract: '{ packVersion: "v4",\n  deviceSyncVersion: 4,\n  queuedMutations: [] }',
+        resilience: 'Remains readable with zero connectivity; downgrades aged observations locally to delayed/stale.'
+      }
+    };
+
+    const FLOW_PACKETS = [
+      { id: 'pkt-eb-lambda',  pathId: 'path-eb-lambda',  flows: ['full', 'ingest', 'evaluate'], speed: 0.42, offset: 0.00 },
+      { id: 'pkt-lambda-ddb', pathId: 'path-lambda-ddb', flows: ['full', 'ingest', 'evaluate', 'alert', 'sync'], speed: 0.45, offset: 0.25 },
+      { id: 'pkt-ddb-lambda', pathId: 'path-ddb-lambda', flows: ['full', 'evaluate', 'alert', 'sync'], speed: 0.45, offset: 0.65 },
+      { id: 'pkt-lambda-sns', pathId: 'path-lambda-sns', flows: ['full', 'alert'], speed: 0.42, offset: 0.45 },
+      { id: 'pkt-sns-you',    pathId: 'path-sns-you',    flows: ['full', 'alert'], speed: 0.32, offset: 0.72 },
+      { id: 'pkt-you-lambda', pathId: 'path-you-lambda', flows: ['full', 'sync'],  speed: 0.40, offset: 0.12 }
+    ];
+
+    let currentFlow = 'full';
+    let selectedNode = 'lambda';
+    let isPlaying = true;
+    let showSupport = true;
+    let progress = 0;
+    let lastTs = null;
+    let rafId = null;
+
+    function setFlow(flow) {
+      currentFlow = flow;
+      document.querySelectorAll('.flow-btn').forEach(btn => {
+        btn.classList.toggle('is-active', btn.dataset.flow === flow);
+      });
+
+      // Highlight matching paths & labels
+      document.querySelectorAll('.conn-path, .conn-label, .iso-node').forEach(el => {
+        const flows = (el.dataset.flows || '').split(' ');
+        const match = flows.includes(flow);
+        el.classList.toggle('is-dimmed', !match);
+      });
+    }
+
+    function selectNode(key) {
+      selectedNode = key;
+      const d = NODE_DATA[key];
+      if (!d) return;
+
+      document.querySelectorAll('.iso-node').forEach(n => {
+        n.classList.toggle('is-selected', n.dataset.node === key);
+      });
+
+      document.getElementById('inspDot').style.backgroundColor = d.dot;
+      document.getElementById('inspActiveTag').textContent = `Selected: ${d.name}`;
+      document.getElementById('inspService').textContent = d.name;
+      document.getElementById('inspRole').textContent = d.role;
+      document.getElementById('inspModule').textContent = d.module;
+      document.getElementById('inspRoute').textContent = d.route;
+      document.getElementById('inspContract').textContent = d.contract;
+      document.getElementById('inspResilience').textContent = d.resilience;
+    }
+
+    function toggleSupportLayer() {
+      showSupport = !showSupport;
+      document.getElementById('supportLayer').classList.toggle('is-hidden', !showSupport);
+      document.getElementById('btnToggleSupport').textContent = showSupport ? 'SQS / Step Fn: ON' : 'SQS / Step Fn: OFF';
+    }
+
+    function togglePlayPause() {
+      isPlaying = !isPlaying;
+      document.getElementById('playPauseLabel').textContent = isPlaying ? 'Pause' : 'Play';
+      if (isPlaying) {
+        lastTs = null;
+        rafId = requestAnimationFrame(animate);
+      } else if (rafId) {
+        cancelAnimationFrame(rafId);
+      }
+    }
+
+    function resetDiagram() {
+      progress = 0;
+      setFlow('full');
+      selectNode('lambda');
+      if (!showSupport) toggleSupportLayer();
+      if (!isPlaying) togglePlayPause();
+    }
+
+    function animate(ts) {
+      if (!lastTs) lastTs = ts;
+      const dt = (ts - lastTs) / 1000;
+      lastTs = ts;
+
+      if (isPlaying) {
+        progress += dt;
+      }
+
+      FLOW_PACKETS.forEach(p => {
+        const circle = document.getElementById(p.id);
+        const path = document.getElementById(p.pathId);
+        if (!circle || !path) return;
+
+        const active = p.flows.includes(currentFlow);
+        if (!active) {
+          circle.setAttribute('opacity', '0');
+          return;
+        }
+
+        const totalLen = path.getTotalLength();
+        const t = (progress * p.speed + p.offset) % 1;
+        const pt = path.getPointAtLength(t * totalLen);
+
+        circle.setAttribute('cx', pt.x.toFixed(1));
+        circle.setAttribute('cy', pt.y.toFixed(1));
+        // Soft fade in/out at path endpoints
+        const alpha = t < 0.08 ? t / 0.08 : t > 0.92 ? (1 - t) / 0.08 : 1;
+        circle.setAttribute('opacity', alpha.toFixed(2));
+      });
+
+      if (isPlaying) {
+        rafId = requestAnimationFrame(animate);
+      }
+    }
+
+    window.onload = function () {
+      selectNode('lambda');
+      setFlow('full');
+      rafId = requestAnimationFrame(animate);
+    };
+  </script>
+</body>
+</html>

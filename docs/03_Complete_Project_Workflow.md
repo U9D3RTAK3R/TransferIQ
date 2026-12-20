@@ -1,9 +1,22 @@
 # TransferIQ (Fog Mode) — Complete End-to-End Project Workflow
 
-> **Source Reference:** [01_Fog_Mode_Technical_Concept.pdf](file:///home/rudraneel-mayur/Desktop/TransferIQ/docs/01_Fog_Mode_Technical_Concept.pdf)  
-> **Related Setup Guide:** [02_Project_Plan_Setup_and_Prerequisites.md](file:///home/rudraneel-mayur/Desktop/TransferIQ/docs/02_Project_Plan_Setup_and_Prerequisites.md)
+> **Source Reference:** [`01_Fog_Mode_Technical_Concept.pdf`](01_Fog_Mode_Technical_Concept.pdf)
+>
+> **Related Setup Guide:** [`02_Project_Plan_Setup_and_Prerequisites.md`](02_Project_Plan_Setup_and_Prerequisites.md)
 
 This document describes the complete operational workflow of **TransferIQ (Fog Mode)** across the PWA frontend, AWS serverless backend, offline synchronization layer, and monitoring pipeline.
+
+## Contents
+
+- [1. High-Level System Architecture](#1-high-level-system-architecture)
+- [2. Canonical Data & Provenance Model](#2-canonical-data--provenance-model)
+- [3. End-to-End Operational Workflows](#3-end-to-end-operational-workflows)
+  - [Workflow 1 — Trip Creation & Offline Journey Pack Generation](#workflow-1--trip-creation--offline-journey-pack-generation)
+  - [Workflow 2 — Event-Driven Train Status Ingestion](#workflow-2--event-driven-train-status-ingestion)
+  - [Workflow 3 — Freshness Check, Arrival Interval & Slack Evaluation](#workflow-3--freshness-check-arrival-interval--slack-evaluation)
+  - [Workflow 4 — Step Functions Fallback Search & Resilient Alerting](#workflow-4--step-functions-fallback-search--resilient-alerting)
+  - [Workflow 5 — Offline-First Journey Mode & Local Reconciliation](#workflow-5--offline-first-journey-mode--local-reconciliation)
+  - [Workflow 6 — Observability, Failure Handling & Simulation Testing](#workflow-6--observability-failure-handling--simulation-testing)
 
 ---
 
@@ -89,6 +102,7 @@ flowchart TB
 Every piece of railway status data flows through a single canonical contract (`packages/domain`) so UI components, evaluators, and alerts always know **where data came from**, **when it was observed**, and **how trustworthy it is**.
 
 ### 2.1 Four Strict Data States
+
 | State | Meaning | Evaluator & UI Behavior |
 | :--- | :--- | :--- |
 | `live/verified` | Received from an authorized railway feed within the freshness window. | Normal arrival interval margin; badge shows provider + observation age. |
@@ -97,15 +111,18 @@ Every piece of railway status data flows through a single canonical contract (`p
 | `unavailable` | No live feed accessible or active outage. | Switches to **Timetable-Only Mode**; alerts explicitly state they are schedule-based. |
 
 ### 2.2 Core Entities (DynamoDB Logical Design)
+
 1. **`TrainObservations` Table**
    - **PK:** `TRAIN#<trainNumber>#DATE#<travelDate>`
    - **SK:** `SOURCE#<providerClass>#TS#<observationTimeIso>`
    - **Fields:** `provider`, `providerClass` (`official_feed | timetable | demo | crowdsourced_experimental`), `observationTime`, `retrievalTime`, `dataState`, `currentStationCode`, `delayMinutes`, `confidenceScore`, `ttl`
    - *Rule:* Shared train observations are stored **separately** from user trips.
+
 2. **`Trips` Table**
    - **PK:** `TRIP#<tripId>`
    - **SK:** `META` or `LEG#<1|2>`
    - **Fields:** `origin`, `interchange`, `destination`, `leg1TrainId`, `leg2TrainId`, `travelDate`, `minTransferMinutes`, `transferTimeSource` (`verified_station_data | user_configurable_estimate`), `alertThresholdMinutes`, `quietHours`, `lastEvaluatedSlack`, `updatedAt`, `deviceSyncVersion`
+
 3. **`AlertDeduplication` Table**
    - **PK:** `TRIP#<tripId>#ALERT#<alertType>`
    - **Fields:** `lastSentAt`, `lastRiskLevel`, `lastSlackMinutes`, `ttl` (auto-expires after journey date + 24h)
@@ -114,7 +131,8 @@ Every piece of railway status data flows through a single canonical contract (`p
 
 ## 3. End-to-End Operational Workflows
 
-### Workflow 1: Trip Creation & Offline Journey Pack Generation
+### Workflow 1 — Trip Creation & Offline Journey Pack Generation
+
 1. User enters a two-leg journey in `apps/web`: **Origin**, **Interchange Station**, **Destination**, **Train 1**, **Train 2**, **Travel Date**, and **Minimum Transfer Time** (pre-filled from station metadata if verified, or marked *User-Configurable Estimate*).
 2. `POST /trips` (API Gateway → Lambda) validates the legs against versioned static timetable JSON in **S3** and persists the trip in **DynamoDB (`Trips`)**.
 3. The API returns a self-contained **Offline Trip Pack** containing:
@@ -126,7 +144,8 @@ Every piece of railway status data flows through a single canonical contract (`p
 
 ---
 
-### Workflow 2: Event-Driven Train Status Ingestion
+### Workflow 2 — Event-Driven Train Status Ingestion
+
 1. **Trigger:** **EventBridge Scheduler** invokes the **Ingestion Lambda** on a configurable cadence (e.g., every 2–5 minutes for active travel dates) or on-demand via manual/demo replay trigger.
 2. **Provider Adapter Boundary:** The Ingestion Lambda invokes the active adapter:
    - `AuthorizedFeedAdapter` (NTES / licensed API when configured)
@@ -134,6 +153,7 @@ Every piece of railway status data flows through a single canonical contract (`p
    - `CrowdsourcedAdapter` (optional, strictly tagged `crowdsourced_experimental` and isolated)
 3. **Normalization & Persistence:** Raw responses are normalized into `TrainObservation` and written to **DynamoDB (`TrainObservations`)** with `observationTime` and `retrievalTime`.
 4. **Event Emission:** Ingestion publishes a `TrainStatusUpdated` event to the **Amazon EventBridge Bus**:
+
    ```json
    {
      "detail-type": "TrainStatusUpdated",
@@ -149,11 +169,12 @@ Every piece of railway status data flows through a single canonical contract (`p
      }
    }
    ```
+
 5. **Decoupling via SQS:** EventBridge routes `TrainStatusUpdated` events for trains with active user trips into an **SQS Queue** (backed by a **Dead-Letter Queue** for failed retries).
 
 ---
 
-### Workflow 3: Freshness Check, Arrival Interval & Slack Evaluation
+### Workflow 3 — Freshness Check, Arrival Interval & Slack Evaluation
 
 ```mermaid
 sequenceDiagram
@@ -188,12 +209,19 @@ sequenceDiagram
 ```
 
 #### Core Calculations Inside the Evaluator
+
 - **Arrival Interval:**
+
   $$\text{Arrival}_{\text{earliest}} = \text{Scheduled Arrival} + \text{Observed Delay} - \text{Recovery Margin}$$
+
   $$\text{Arrival}_{\text{latest}} = \text{Scheduled Arrival} + \text{Observed Delay} + \text{Uncertainty Margin}$$
+
   *(When data becomes `delayed/stale`, the `Uncertainty Margin` grows proportionally with observation age.)*
+
 - **Conservative Transfer Slack:**
+
   $$\text{slack}_{\text{conservative}} = \text{Second-Train Departure} - \text{Arrival}_{\text{latest}} - \text{Minimum Transfer Time}$$
+
 - **Risk Classification:**
   - `SAFE`: $\text{slack}_{\text{conservative}} > \text{bufferThreshold}$ (e.g., > 15 min)
   - `AT_RISK`: $0 \le \text{slack}_{\text{conservative}} \le \text{bufferThreshold}$
@@ -201,7 +229,7 @@ sequenceDiagram
 
 ---
 
-### Workflow 4: Step Functions Fallback Search & Resilient Alerting
+### Workflow 4 — Step Functions Fallback Search & Resilient Alerting
 
 When `ConnectionRiskDetected` fires, **AWS Step Functions** executes a fault-tolerant multi-step workflow (with built-in `Retry` and `Catch` blocks per AWS Step Functions best practices):
 
@@ -220,6 +248,7 @@ flowchart LR
 ```
 
 #### Alert Policy & Explainability Rules
+
 1. **Threshold Gate:** Only notify if risk crosses the user's configured threshold (or transitions from `SAFE` → `AT_RISK` → `MISSED_LIKELY`).
 2. **Deduplication & Cooldown:** Conditional write in DynamoDB `AlertDeduplication` suppresses duplicate alerts for the same risk tier within a cooldown window (e.g., 20–30 minutes) unless delay worsens significantly (e.g., +15 min).
 3. **Quiet-Period Rule:** Respect user-configured quiet hours unless severity escalates to `MISSED_LIKELY` (critical override configurable by user).
@@ -229,7 +258,7 @@ flowchart LR
 
 ---
 
-### Workflow 5: Offline-First Journey Mode & Local Reconciliation
+### Workflow 5 — Offline-First Journey Mode & Local Reconciliation
 
 1. **Connectivity Loss (Tunnel / Rural Stretch):**
    - The PWA detects `navigator.onLine === false` or failed API fetch.
@@ -246,7 +275,7 @@ flowchart LR
 
 ---
 
-### Workflow 6: Observability, Failure Handling & Simulation Testing
+### Workflow 6 — Observability, Failure Handling & Simulation Testing
 
 1. **CloudWatch Metrics & Alarms:**
    - `IngestionSuccessRate` & `ProviderLatencyMs` per adapter

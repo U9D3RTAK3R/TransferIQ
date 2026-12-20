@@ -1,0 +1,815 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TransferIQ Slide 03 — Connection Decision</title>
+  <!-- Load Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Newsreader (Editorial Serif) & Inter (Clean Sans) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+
+  <style>
+    :root {
+      --bg-cream: #F7F6F0;
+      --surface: #FCFBF8;
+      --ink-primary: #1F2421;
+      --ink-secondary: #4E5651;
+      --ink-muted: #767D78;
+      --border-subtle: #DEDAD0;
+
+      /* TransferIQ Palette */
+      --slate-blue: #6B8E9B;
+      --slate-blue-bg: rgba(107, 142, 155, 0.11);
+      --purple: #8E6BB8;
+      --purple-bg: rgba(142, 107, 184, 0.10);
+      --amber: #B88B3A;
+      --amber-bg: rgba(184, 139, 58, 0.11);
+      --green: #3E8464;
+      --green-bg: rgba(62, 132, 100, 0.10);
+      --coral: #C95B48;
+      --coral-bg: rgba(201, 91, 72, 0.10);
+      --red-alert: #C93B2B;
+    }
+
+    body {
+      background-color: var(--bg-cream);
+      color: var(--ink-primary);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-image: radial-gradient(rgba(31, 36, 33, 0.025) 1px, transparent 0);
+      background-size: 24px 24px;
+      margin: 0;
+      padding: 0;
+    }
+
+    .font-serif-display {
+      font-family: 'Newsreader', Georgia, serif;
+    }
+
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Timeline Segment Transitions */
+    .tl-seg {
+      transition: left 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+                  width 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+                  opacity 0.25s ease;
+    }
+
+    .tl-node {
+      transition: left 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+                  border-color 0.25s ease,
+                  background-color 0.25s ease;
+    }
+
+    .tl-label {
+      transition: left 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+                  opacity 0.25s ease;
+    }
+
+    /* Striped red overflow pattern when connection is missed */
+    .bg-missed-stripe {
+      background: repeating-linear-gradient(
+        -45deg,
+        #C93B2B,
+        #C93B2B 6px,
+        #E47366 6px,
+        #E47366 12px
+      );
+    }
+
+    /* SVG Donut Gauge Smooth Stroke Transition */
+    .gauge-ring {
+      transition: stroke-dashoffset 0.5s cubic-bezier(0.22, 1, 0.36, 1),
+                  stroke 0.35s ease;
+    }
+
+    /* Pastel Top-Bordered Calculation Cards */
+    .calc-card {
+      border-radius: 12px;
+      border: 1px solid rgba(31, 36, 33, 0.09);
+      border-top-width: 4px;
+      transition: box-shadow 0.25s ease, border-color 0.25s ease, transform 0.25s ease;
+    }
+
+    .calc-card:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 8px 20px -10px rgba(31, 36, 33, 0.14);
+    }
+
+    /* Custom Clean Range Sliders */
+    input[type="range"].tiq-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: #DFDCD2;
+      outline: none;
+      cursor: pointer;
+    }
+
+    input[type="range"].tiq-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: var(--thumb-color, #1F2421);
+      border: 2.5px solid #FFFFFF;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+      cursor: pointer;
+      transition: transform 0.15s ease;
+    }
+
+    input[type="range"].tiq-slider::-webkit-slider-thumb:hover {
+      transform: scale(1.15);
+    }
+
+    input[type="range"].tiq-slider::-moz-range-thumb {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: var(--thumb-color, #1F2421);
+      border: 2.5px solid #FFFFFF;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+      cursor: pointer;
+    }
+
+    /* Preset Pills */
+    .preset-btn {
+      transition: all 0.2s ease;
+    }
+    .preset-btn:hover {
+      background-color: #EFECE4;
+      border-color: #B8B3A6;
+    }
+    .preset-btn.is-active {
+      background-color: #1F2421;
+      color: #FFFFFF;
+      border-color: #1F2421;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col justify-between px-4 py-6 sm:px-8 md:px-10 lg:px-14">
+
+  <!-- Main Slide Container (16:9 Editorial Aspect Balance) -->
+  <div class="w-full max-w-[1320px] mx-auto flex flex-col gap-5">
+
+    <!-- 1. HEADER -->
+    <header class="flex flex-col gap-2">
+      <div class="flex items-center justify-between text-[11px] sm:text-xs font-bold tracking-[0.14em] uppercase text-[#5C635E]">
+        <span>03 / CONNECTION DECISION</span>
+        <span>TRANSFERIQ / 03</span>
+      </div>
+
+      <!-- Slide Navigation -->
+      <nav aria-label="Presentation slides" class="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+        <a href="main.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#3e4541] hover:bg-[#efece4] transition-colors">Overview</a>
+        <a href="01.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#3e4541] hover:bg-[#efece4] transition-colors">01 Why</a>
+        <a href="02.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#3e4541] hover:bg-[#efece4] transition-colors">02 AWS</a>
+        <a href="03.html" aria-current="page" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#1f2421] bg-[#1f2421] text-white">03 Risk</a>
+        <a href="04.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#3e4541] hover:bg-[#efece4] transition-colors">04 Offline</a>
+        <a href="05.html" class="inline-flex items-center px-2.5 py-1 rounded-full border border-[#d8d4c8] bg-[#fcfbf8] text-[#3e4541] hover:bg-[#efece4] transition-colors">05 Pipeline</a>
+      </nav>
+
+      <div class="pt-0.5">
+        <h1 class="font-serif-display text-3xl sm:text-4xl lg:text-[44px] font-medium tracking-[-0.015em] leading-[1.12] text-[#1F2421]">
+          Calculate whether the transfer still has enough time
+        </h1>
+        <p class="mt-2 text-sm sm:text-base lg:text-[16.5px] text-[#4E5651]">
+          Use an arrival interval and the latest plausible arrival—plus live calculated parameters to see how each factor affects the connection.
+        </p>
+      </div>
+
+      <div class="w-full h-px bg-[#DEDAD0] mt-2"></div>
+    </header>
+
+    <!-- 2. INTERACTIVE TIMELINE & LIVE RISK GAUGE CONTAINER -->
+    <section class="w-full rounded-2xl bg-[#FCFBF8] border border-[#DAD6CB] shadow-sm overflow-hidden">
+      <div class="grid grid-cols-1 lg:grid-cols-[1fr_320px] xl:grid-cols-[1fr_340px]">
+
+        <!-- Left / Main Section (~72%): Illustrative Interchange Timeline -->
+        <div class="p-5 sm:p-7 flex flex-col justify-between">
+          <!-- Timeline Top Header -->
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div class="flex items-center gap-2.5">
+              <span class="text-[11px] sm:text-xs font-bold tracking-[0.12em] uppercase text-[#4E5651]">
+                ILLUSTRATIVE INTERCHANGE TIMELINE
+              </span>
+              <span class="hidden sm:inline-flex items-center px-2 py-0.5 rounded bg-[#F1EFE9] text-[10.5px] font-medium text-[#6C736E]">
+                Scale: 13:55 – 15:20
+              </span>
+            </div>
+            <span class="text-[11px] font-medium text-[#767D78]">
+              All times are sample values • Hover or drag sliders below
+            </span>
+          </div>
+
+          <!-- Dynamic Horizontal Timeline Viewport -->
+          <div class="relative w-full pt-8 pb-10 px-2 sm:px-4 select-none">
+
+            <!-- Predicted Arrival Window Bracket Pill (Floating above purple segment) -->
+            <div id="windowBadge" class="tl-label absolute top-0 -translate-x-1/2 whitespace-nowrap z-20 px-2.5 py-0.5 rounded-full bg-[#EFE9F7] border border-[#D4C3E8] text-[10px] sm:text-[10.5px] font-bold tracking-[0.06em] uppercase text-[#66468C] tabular-nums shadow-sm">
+              PREDICTED WINDOW 14:25–14:35
+            </div>
+
+            <!-- Main Time Scale Container -->
+            <div class="relative w-full h-14 flex items-center">
+              <!-- Base Rail -->
+              <div class="w-full h-[6px] rounded-full bg-[#EAE7DF] relative overflow-visible">
+
+                <!-- Segment 1: Observed Delay (14:00 -> Earliest) -->
+                <div id="segDelay" class="tl-seg absolute top-0 h-[6px] rounded-l-full bg-[#6B8E9B]"></div>
+
+                <!-- Segment 2: Uncertainty / Arrival Interval (Earliest -> Latest) -->
+                <div id="segUncertainty" class="tl-seg absolute top-[-2px] h-[10px] rounded-sm bg-[#8E6BB8] shadow-sm"></div>
+
+                <!-- Segment 3: Transfer Allowance (Latest -> Transfer Ends) -->
+                <div id="segTransfer" class="tl-seg absolute top-0 h-[6px] bg-[#B88B3A]"></div>
+
+                <!-- Segment 4a: Remaining Conservative Slack (Transfer Ends -> 15:00) -->
+                <div id="segSlack" class="tl-seg absolute top-0 h-[6px] rounded-r-full bg-[#3E8464]"></div>
+
+                <!-- Segment 4b: Missed Overflow (15:00 -> Transfer Ends, striped red) -->
+                <div id="segOverflow" class="tl-seg absolute top-[-1px] h-[8px] rounded-r-full bg-missed-stripe opacity-0"></div>
+
+                <!-- Vertical Tick for 15:00 Train B Departure -->
+                <div id="trainBLine" class="absolute -top-5 -bottom-5 w-[2px] bg-[#1F2421]/25 pointer-events-none z-0"></div>
+              </div>
+
+              <!-- Nodes (Circles placed on the rail) -->
+              <!-- Node: Scheduled Arrival (14:00) -->
+              <div id="nodeSched" class="tl-node absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 w-4 h-4 rounded-full bg-white border-[3px] border-[#6B8E9B] shadow-sm"></div>
+
+              <!-- Node: Earliest Prediction -->
+              <div id="nodeEarliest" class="tl-node absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 w-4 h-4 rounded-full bg-white border-[3px] border-[#8E6BB8] shadow-sm"></div>
+
+              <!-- Node: Latest Prediction -->
+              <div id="nodeLatest" class="tl-node absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 w-4 h-4 rounded-full bg-white border-[3px] border-[#8E6BB8] shadow-sm"></div>
+
+              <!-- Node: Transfer Allowance Ends -->
+              <div id="nodeTransferEnd" class="tl-node absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 w-4 h-4 rounded-full bg-white border-[3px] border-[#B88B3A] shadow-sm"></div>
+
+              <!-- Node: Train B Departure (15:00) -->
+              <div id="nodeTrainB" class="tl-node absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 w-4 h-4 rounded-full bg-white border-[3px] border-[#3E8464] shadow-sm"></div>
+            </div>
+
+            <!-- Bottom Key Time Stamps Row (Non-overlapping structured legend strip) -->
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 mt-4 pt-3 border-t border-[#ECE9E1] text-center sm:text-left">
+              <div>
+                <div class="flex items-center justify-center sm:justify-start gap-1.5">
+                  <span class="w-2.5 h-2.5 rounded-full bg-[#6B8E9B]"></span>
+                  <span class="text-xs font-bold text-[#1F2421] tabular-nums">14:00</span>
+                </div>
+                <div class="text-[10.5px] text-[#6E7570] mt-0.5">Scheduled arrival</div>
+              </div>
+
+              <div>
+                <div class="flex items-center justify-center sm:justify-start gap-1.5">
+                  <span class="w-2.5 h-2.5 rounded-full bg-[#8E6BB8]"></span>
+                  <span id="lblEarliest" class="text-xs font-bold text-[#66468C] tabular-nums">14:25</span>
+                </div>
+                <div class="text-[10.5px] text-[#6E7570] mt-0.5">Earliest prediction</div>
+              </div>
+
+              <div>
+                <div class="flex items-center justify-center sm:justify-start gap-1.5">
+                  <span class="w-2.5 h-2.5 rounded-full bg-[#8E6BB8]"></span>
+                  <span id="lblLatest" class="text-xs font-bold text-[#66468C] tabular-nums">14:35</span>
+                </div>
+                <div class="text-[10.5px] text-[#6E7570] mt-0.5">Latest prediction</div>
+              </div>
+
+              <div>
+                <div class="flex items-center justify-center sm:justify-start gap-1.5">
+                  <span class="w-2.5 h-2.5 rounded-full bg-[#B88B3A]"></span>
+                  <span id="lblTransferEnd" class="text-xs font-bold text-[#8E6823] tabular-nums">14:50</span>
+                </div>
+                <div class="text-[10.5px] text-[#6E7570] mt-0.5">Transfer ends</div>
+              </div>
+
+              <div class="col-span-2 sm:col-span-1">
+                <div class="flex items-center justify-center sm:justify-start gap-1.5">
+                  <span id="dotTrainB" class="w-2.5 h-2.5 rounded-full bg-[#3E8464]"></span>
+                  <span class="text-xs font-bold text-[#1F2421] tabular-nums">15:00</span>
+                </div>
+                <div class="text-[10.5px] text-[#6E7570] mt-0.5">Train B departure</div>
+              </div>
+            </div>
+
+            <!-- Live Segment Pill Summary -->
+            <div class="flex flex-wrap items-center justify-center gap-2 mt-4">
+              <span id="pillTransferDur" class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#F5EFE3] border border-[#E2D3B4] text-[11px] font-semibold text-[#8E6823] tabular-nums">
+                15 min transfer
+              </span>
+              <span id="pillSlackDur" class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#E6F2EC] border border-[#C1DFCF] text-[11px] font-semibold text-[#2E6B4F] tabular-nums">
+                +10 min conservative slack
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Section (~28%): Live Risk Donut Gauge (from older iteration, fixed layout) -->
+        <aside class="bg-[#F9F8F3] border-t lg:border-t-0 lg:border-l border-[#E2DFD5] p-5 sm:p-6 flex flex-col items-center justify-center text-center gap-3.5">
+          <div class="text-[10.5px] font-bold tracking-[0.14em] uppercase text-[#6E7570]">
+            ILLUSTRATIVE RISK
+          </div>
+
+          <!-- Animated SVG Circular Donut Gauge -->
+          <div class="relative w-32 h-32 flex items-center justify-center">
+            <svg class="w-full h-full -rotate-90" viewBox="0 0 120 120">
+              <!-- Track Background Circle -->
+              <circle
+                cx="60" cy="60" r="48"
+                fill="none"
+                stroke="#E6E3DA"
+                stroke-width="11"
+              />
+              <!-- Dynamic Progress Ring -->
+              <circle
+                id="riskArc"
+                class="gauge-ring"
+                cx="60" cy="60" r="48"
+                fill="none"
+                stroke="#B88B3A"
+                stroke-width="11"
+                stroke-linecap="round"
+                stroke-dasharray="301.59"
+                stroke-dashoffset="165"
+              />
+            </svg>
+            <!-- Centered Risk % Readout -->
+            <div class="absolute inset-0 flex flex-col items-center justify-center">
+              <span id="riskPercentText" class="text-3xl font-extrabold text-[#1F2421] tabular-nums leading-none">
+                48%
+              </span>
+              <span class="text-[9.5px] font-semibold uppercase tracking-wider text-[#767D78] mt-1">
+                Risk Score
+              </span>
+            </div>
+          </div>
+
+          <!-- Status Badge -->
+          <span id="statusBadge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold tracking-[0.06em] uppercase bg-[#F6EDD9] text-[#8E6823] border border-[#E2C992]">
+            <span id="statusDot" class="w-2 h-2 rounded-full bg-[#B88B3A]"></span>
+            <span id="statusBadgeText">AT_RISK</span>
+          </span>
+
+          <!-- Numeric Slack Callout + Action Hint -->
+          <div class="w-full rounded-xl bg-white border border-[#E4E1D8] px-3.5 py-2.5 flex flex-col gap-0.5">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-[#767D78]">
+              Remaining Buffer
+            </div>
+            <div id="gaugeSlackText" class="text-xl font-extrabold text-[#1F2421] tabular-nums">
+              +10 min
+            </div>
+            <div id="gaugeActionHint" class="text-[11.5px] font-medium text-[#5C635E] mt-0.5">
+              Prepare fallback
+            </div>
+          </div>
+        </aside>
+
+      </div>
+    </section>
+
+    <!-- 3. INTERACTIVE PARAMETER SLIDERS ("Live Inputs" bar) -->
+    <section class="w-full rounded-xl bg-[#FCFBF8] border border-[#DEDAD0] px-4 py-3.5 sm:px-6 sm:py-4 flex flex-col gap-3.5">
+      <!-- Bar Header + Quick Presets -->
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <span class="text-[11px] font-bold tracking-[0.12em] uppercase text-[#4E5651]">
+            LIVE INPUTS
+          </span>
+          <span class="text-[11px] text-[#767D78]">— Adjust sliders to see what affects each parameter</span>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button type="button" onclick="applyPreset('ontime')" data-preset="ontime" class="preset-btn px-2.5 py-1 rounded-full border border-[#D4D0C5] bg-white text-[11px] font-semibold text-[#3C423E]">
+            On Time
+          </button>
+          <button type="button" onclick="applyPreset('sample')" data-preset="sample" class="preset-btn is-active px-2.5 py-1 rounded-full border border-[#D4D0C5] bg-white text-[11px] font-semibold text-[#3C423E]">
+            Sample Delay (Default)
+          </button>
+          <button type="button" onclick="applyPreset('heavy')" data-preset="heavy" class="preset-btn px-2.5 py-1 rounded-full border border-[#D4D0C5] bg-white text-[11px] font-semibold text-[#3C423E]">
+            Heavy Delay
+          </button>
+          <button type="button" onclick="applyPreset('missed')" data-preset="missed" class="preset-btn px-2.5 py-1 rounded-full border border-[#D4D0C5] bg-white text-[11px] font-semibold text-[#3C423E]">
+            Missed
+          </button>
+        </div>
+      </div>
+
+      <!-- 4 Sliders Grid -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 lg:gap-6">
+        <!-- Observed Delay -->
+        <div class="flex flex-col gap-1.5">
+          <div class="flex items-center justify-between text-xs">
+            <label for="sliderDelay" class="font-semibold text-[#353C38]">Observed Delay</label>
+            <span id="valDelay" class="font-bold text-[#4A707E] tabular-nums">+25 min</span>
+          </div>
+          <input id="sliderDelay" type="range" min="0" max="60" value="25" class="tiq-slider" style="--thumb-color: #6B8E9B;" oninput="updateFromSliders()" />
+        </div>
+
+        <!-- Uncertainty Margin -->
+        <div class="flex flex-col gap-1.5">
+          <div class="flex items-center justify-between text-xs">
+            <label for="sliderUncertainty" class="font-semibold text-[#353C38]">Uncertainty Margin</label>
+            <span id="valUncertainty" class="font-bold text-[#6C4A94] tabular-nums">+10 min</span>
+          </div>
+          <input id="sliderUncertainty" type="range" min="0" max="25" value="10" class="tiq-slider" style="--thumb-color: #8E6BB8;" oninput="updateFromSliders()" />
+        </div>
+
+        <!-- Recovery Margin -->
+        <div class="flex flex-col gap-1.5">
+          <div class="flex items-center justify-between text-xs">
+            <label for="sliderRecovery" class="font-semibold text-[#353C38]">Recovery Margin</label>
+            <span id="valRecovery" class="font-bold text-[#5C635E] tabular-nums">0 min</span>
+          </div>
+          <input id="sliderRecovery" type="range" min="0" max="15" value="0" class="tiq-slider" style="--thumb-color: #5C635E;" oninput="updateFromSliders()" />
+        </div>
+
+        <!-- Transfer Allowance -->
+        <div class="flex flex-col gap-1.5">
+          <div class="flex items-center justify-between text-xs">
+            <label for="sliderTransfer" class="font-semibold text-[#353C38]">Transfer Allowance</label>
+            <span id="valTransfer" class="font-bold text-[#8E6823] tabular-nums">15 min</span>
+          </div>
+          <input id="sliderTransfer" type="range" min="5" max="30" value="15" class="tiq-slider" style="--thumb-color: #B88B3A;" oninput="updateFromSliders()" />
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. FOUR DYNAMIC CALCULATION CARDS -->
+    <section aria-label="Connection Risk Calculation Breakdown" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-stretch">
+
+      <!-- Card 1: Arrival Interval -->
+      <div class="calc-card p-5 flex flex-col justify-between" style="background-color: var(--slate-blue-bg); border-top-color: var(--slate-blue);">
+        <div>
+          <div class="text-[11px] font-extrabold tracking-[0.1em] uppercase text-[#41606B] mb-3.5">
+            1 &nbsp;ARRIVAL INTERVAL
+          </div>
+          <div class="space-y-1.5 font-mono text-[13px] text-[#222825] tabular-nums">
+            <div id="formulaEarliest">14:00 + 25m − 0m = <strong>14:25</strong></div>
+            <div id="formulaLatest">14:00 + 25m + 10m = <strong>14:35</strong></div>
+          </div>
+        </div>
+        <p class="text-[11.5px] text-[#55615C] mt-4 leading-snug">
+          Range between earliest recovered arrival and latest plausible arrival.
+        </p>
+      </div>
+
+      <!-- Card 2: Conservative Slack -->
+      <div class="calc-card p-5 flex flex-col justify-between" style="background-color: var(--purple-bg); border-top-color: var(--purple);">
+        <div>
+          <div class="text-[11px] font-extrabold tracking-[0.1em] uppercase text-[#5E4182] mb-3.5">
+            2 &nbsp;CONSERVATIVE SLACK
+          </div>
+          <div class="space-y-1.5 font-mono text-[13px] text-[#222825] tabular-nums">
+            <div id="formulaSlackLine1">15:00 − 14:35 − 15m</div>
+            <div id="formulaSlackLine2" class="font-bold text-[#1F2421]">= +10 minutes remaining</div>
+          </div>
+        </div>
+        <p class="text-[11.5px] text-[#585161] mt-4 leading-snug">
+          Buffer left after accounting for the <em>latest</em> arrival and station transfer.
+        </p>
+      </div>
+
+      <!-- Card 3: Risk Classification -->
+      <div class="calc-card p-5 flex flex-col justify-between" style="background-color: var(--amber-bg); border-top-color: var(--amber);">
+        <div>
+          <div class="text-[11px] font-extrabold tracking-[0.1em] uppercase text-[#805F20] mb-3.5">
+            3 &nbsp;RISK CLASSIFICATION
+          </div>
+          <ul class="space-y-1.5 text-[12.5px] font-mono tabular-nums">
+            <li id="rowSafe" class="flex items-center justify-between px-2 py-1 rounded transition-colors text-[#4E5651]">
+              <span class="flex items-center gap-2">
+                <span class="cls-dot w-2 h-2 rounded-full bg-transparent"></span>
+                SAFE: &gt; 15m
+              </span>
+            </li>
+            <li id="rowAtRisk" class="flex items-center justify-between px-2 py-1 rounded transition-colors text-[#4E5651]">
+              <span class="flex items-center gap-2">
+                <span class="cls-dot w-2 h-2 rounded-full bg-transparent"></span>
+                AT_RISK: 0–15m
+              </span>
+            </li>
+            <li id="rowMissed" class="flex items-center justify-between px-2 py-1 rounded transition-colors text-[#4E5651]">
+              <span class="flex items-center gap-2">
+                <span class="cls-dot w-2 h-2 rounded-full bg-transparent"></span>
+                MISSED_LIKELY: &lt; 0m
+              </span>
+            </li>
+          </ul>
+        </div>
+        <p class="text-[11.5px] text-[#61594B] mt-3 leading-snug">
+          Thresholds are deterministic and configurable by station policy.
+        </p>
+      </div>
+
+      <!-- Card 4: Decision -->
+      <div class="calc-card p-5 flex flex-col justify-between" style="background-color: var(--coral-bg); border-top-color: var(--coral);">
+        <div>
+          <div class="text-[11px] font-extrabold tracking-[0.1em] uppercase text-[#9E3E2E] mb-3.5">
+            4 &nbsp;DECISION
+          </div>
+          <div id="decisionHeadline" class="text-[14px] font-bold text-[#1F2421] leading-snug mb-1.5">
+            AT_RISK in this example.
+          </div>
+          <p id="decisionBody" class="text-[12.5px] text-[#4E4644] leading-relaxed">
+            Prepare a fallback; notify only when the configured policy passes.
+          </p>
+        </div>
+        <div id="decisionTag" class="mt-4 inline-flex self-start items-center px-2.5 py-0.5 rounded bg-white/80 border border-[#DFC0B9] text-[10.5px] font-bold uppercase tracking-wider text-[#9E3E2E]">
+          Policy: Monitor &amp; Standby
+        </div>
+      </div>
+
+    </section>
+
+    <!-- 5. FOOTER -->
+    <footer class="pt-1 flex flex-col gap-4">
+      <div class="space-y-1 text-[12px] sm:text-[12.5px] text-[#4E5651] leading-relaxed">
+        <p>Minimum transfer time must be station-specific; label it as a user-configurable estimate when verified station data is unavailable.</p>
+        <p>When observations become stale, widen the uncertainty margin. If no live feed exists, switch to timetable-only mode.</p>
+      </div>
+
+      <div class="w-full h-px bg-[#DEDAD0]"></div>
+
+      <div class="flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] font-semibold tracking-[0.12em] uppercase text-[#6E7570]">
+        <span>EXAMPLE ONLY • THRESHOLD OF 15 MINUTES IS ILLUSTRATIVE / CONFIGURABLE</span>
+        <span>1920 × 1080</span>
+      </div>
+    </footer>
+
+  </div>
+
+  <!-- Live Calculation & Timeline Engine -->
+  <script>
+    // Timeline bounds in minutes relative to 14:00 (0 min)
+    // Scale: 13:55 (-5m) to 15:20 (+80m) => total span = 85m
+    const SCALE_START = -5;
+    const SCALE_END = 80;
+    const SCALE_SPAN = SCALE_END - SCALE_START;
+    const BASE_HOUR = 14; // 14:00 Scheduled Arrival
+    const TRAIN_B_DEP = 60; // 15:00 Train B Departure
+    const GAUGE_CIRCUMFERENCE = 2 * Math.PI * 48; // 301.59
+
+    const PRESETS = {
+      ontime: { delay: 0,  uncertainty: 5,  recovery: 0, transfer: 15 },
+      sample: { delay: 25, uncertainty: 10, recovery: 0, transfer: 15 },
+      heavy:  { delay: 38, uncertainty: 10, recovery: 3, transfer: 15 },
+      missed: { delay: 44, uncertainty: 12, recovery: 0, transfer: 15 }
+    };
+
+    function toPct(mins) {
+      const clamped = Math.max(SCALE_START, Math.min(SCALE_END, mins));
+      return ((clamped - SCALE_START) / SCALE_SPAN) * 100;
+    }
+
+    function formatTime(offsetMins) {
+      const total = BASE_HOUR * 60 + offsetMins;
+      const h = Math.floor(total / 60);
+      const m = ((total % 60) + 60) % 60;
+      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    }
+
+    // Illustrative Risk % mapped smoothly from conservative slack & uncertainty
+    function computeRiskPercent(slack, uncertainty) {
+      // Lower slack and higher uncertainty raise risk smoothly between 2% and 99%
+      const base = 62 - slack * 2.15 + uncertainty * 0.65;
+      return Math.round(Math.max(2, Math.min(99, base)));
+    }
+
+    function clearPresetHighlight() {
+      document.querySelectorAll('.preset-btn').forEach(btn => btn.classList.remove('is-active'));
+    }
+
+    function applyPreset(name) {
+      const p = PRESETS[name];
+      if (!p) return;
+      document.getElementById('sliderDelay').value = p.delay;
+      document.getElementById('sliderUncertainty').value = p.uncertainty;
+      document.getElementById('sliderRecovery').value = p.recovery;
+      document.getElementById('sliderTransfer').value = p.transfer;
+      clearPresetHighlight();
+      const btn = document.querySelector(`[data-preset="${name}"]`);
+      if (btn) btn.classList.add('is-active');
+      recalculate();
+    }
+
+    function updateFromSliders() {
+      clearPresetHighlight();
+      recalculate();
+    }
+
+    function highlightClassRow(rowId, isActive, bgClass, textClass, dotColor) {
+      const row = document.getElementById(rowId);
+      const dot = row.querySelector('.cls-dot');
+      row.className = 'flex items-center justify-between px-2 py-1 rounded transition-colors ';
+      if (isActive) {
+        row.className += `${bgClass} ${textClass} font-bold`;
+        dot.style.backgroundColor = dotColor;
+      } else {
+        row.className += 'text-[#5C635E]';
+        dot.style.backgroundColor = 'transparent';
+      }
+    }
+
+    function recalculate() {
+      const delay = Number(document.getElementById('sliderDelay').value);
+      const uncertainty = Number(document.getElementById('sliderUncertainty').value);
+      const recovery = Number(document.getElementById('sliderRecovery').value);
+      const transfer = Number(document.getElementById('sliderTransfer').value);
+
+      // Update slider value labels
+      document.getElementById('valDelay').textContent = `+${delay} min`;
+      document.getElementById('valUncertainty').textContent = `+${uncertainty} min`;
+      document.getElementById('valRecovery').textContent = `${recovery} min`;
+      document.getElementById('valTransfer').textContent = `${transfer} min`;
+
+      // Core TransferIQ math
+      const earliest = Math.max(0, delay - recovery);
+      const latest = delay + uncertainty;
+      const transferEnd = latest + transfer;
+      const slack = TRAIN_B_DEP - transferEnd; // Conservative slack
+
+      const earliestStr = formatTime(earliest);
+      const latestStr = formatTime(latest);
+      const transferEndStr = formatTime(transferEnd);
+
+      // Update Timeline Positions (%)
+      const pSched = toPct(0);
+      const pEarliest = toPct(earliest);
+      const pLatest = toPct(latest);
+      const pTransferEnd = toPct(transferEnd);
+      const pTrainB = toPct(TRAIN_B_DEP);
+
+      // Segment 1: Delay (0 -> earliest)
+      const segDelay = document.getElementById('segDelay');
+      segDelay.style.left = `${pSched}%`;
+      segDelay.style.width = `${Math.max(0, pEarliest - pSched)}%`;
+
+      // Segment 2: Uncertainty window (earliest -> latest)
+      const segUncertainty = document.getElementById('segUncertainty');
+      segUncertainty.style.left = `${pEarliest}%`;
+      segUncertainty.style.width = `${Math.max(0.6, pLatest - pEarliest)}%`;
+
+      // Segment 3: Transfer allowance (latest -> min(transferEnd, 15:00) or full transferEnd)
+      const segTransfer = document.getElementById('segTransfer');
+      segTransfer.style.left = `${pLatest}%`;
+      segTransfer.style.width = `${Math.max(0, Math.min(pTransferEnd, pTrainB) - pLatest)}%`;
+
+      // Segment 4a: Slack (transferEnd -> 15:00)
+      const segSlack = document.getElementById('segSlack');
+      const segOverflow = document.getElementById('segOverflow');
+      const dotTrainB = document.getElementById('dotTrainB');
+      const nodeTrainB = document.getElementById('nodeTrainB');
+
+      if (slack >= 0) {
+        segSlack.style.left = `${pTransferEnd}%`;
+        segSlack.style.width = `${Math.max(0, pTrainB - pTransferEnd)}%`;
+        segSlack.style.opacity = '1';
+        segOverflow.style.opacity = '0';
+        segOverflow.style.width = '0%';
+        nodeTrainB.style.borderColor = '#3E8464';
+        dotTrainB.style.backgroundColor = '#3E8464';
+      } else {
+        segSlack.style.opacity = '0';
+        segSlack.style.width = '0%';
+        segOverflow.style.left = `${Math.min(pLatest, pTrainB)}%`;
+        segOverflow.style.width = `${Math.max(1.5, pTransferEnd - Math.min(pLatest, pTrainB))}%`;
+        segOverflow.style.opacity = '1';
+        nodeTrainB.style.borderColor = '#C93B2B';
+        dotTrainB.style.backgroundColor = '#C93B2B';
+      }
+
+      // Tick line at 15:00
+      document.getElementById('trainBLine').style.left = `${pTrainB}%`;
+
+      // Position Nodes
+      document.getElementById('nodeSched').style.left = `${pSched}%`;
+      document.getElementById('nodeEarliest').style.left = `${pEarliest}%`;
+      document.getElementById('nodeLatest').style.left = `${pLatest}%`;
+      document.getElementById('nodeTransferEnd').style.left = `${pTransferEnd}%`;
+      nodeTrainB.style.left = `${pTrainB}%`;
+
+      // Floating Predicted Window Bracket Pill
+      const winMid = (pEarliest + pLatest) / 2;
+      const windowBadge = document.getElementById('windowBadge');
+      windowBadge.style.left = `${Math.max(16, Math.min(84, winMid))}%`;
+      windowBadge.textContent = `PREDICTED WINDOW ${earliestStr}–${latestStr}`;
+
+      // Update Legend Timestamps
+      document.getElementById('lblEarliest').textContent = earliestStr;
+      document.getElementById('lblLatest').textContent = latestStr;
+      document.getElementById('lblTransferEnd').textContent = transferEndStr;
+      document.getElementById('lblTransferEnd').style.color = slack < 0 ? '#C93B2B' : '#8E6823';
+
+      // Update Summary Pills
+      document.getElementById('pillTransferDur').textContent = `${transfer} min transfer`;
+      const pillSlackDur = document.getElementById('pillSlackDur');
+      if (slack > 15) {
+        pillSlackDur.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#E6F2EC] border border-[#C1DFCF] text-[11px] font-semibold text-[#2E6B4F] tabular-nums';
+        pillSlackDur.textContent = `+${slack} min conservative slack`;
+      } else if (slack >= 0) {
+        pillSlackDur.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#F6EDD9] border border-[#E2C992] text-[11px] font-semibold text-[#8E6823] tabular-nums';
+        pillSlackDur.textContent = `+${slack} min conservative slack`;
+      } else {
+        pillSlackDur.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#FCECEB] border border-[#EAB3AD] text-[11px] font-bold text-[#B53324] tabular-nums';
+        pillSlackDur.textContent = `${slack} min (missed connection)`;
+      }
+
+      // Update Calculation Cards 1 & 2
+      document.getElementById('formulaEarliest').innerHTML = `14:00 + ${delay}m − ${recovery}m = <strong>${earliestStr}</strong>`;
+      document.getElementById('formulaLatest').innerHTML = `14:00 + ${delay}m + ${uncertainty}m = <strong>${latestStr}</strong>`;
+      document.getElementById('formulaSlackLine1').textContent = `15:00 − ${latestStr} − ${transfer}m`;
+
+      const slackLine2 = document.getElementById('formulaSlackLine2');
+      if (slack >= 0) {
+        slackLine2.textContent = `= +${slack} minutes remaining`;
+        slackLine2.className = 'font-bold text-[#1F2421]';
+      } else {
+        slackLine2.textContent = `= missed by ${Math.abs(slack)} min (${slack}m)`;
+        slackLine2.className = 'font-bold text-[#C93B2B]';
+      }
+
+      // Determine Classification, Donut Gauge, Card 3 & Card 4
+      const riskPct = computeRiskPercent(slack, uncertainty);
+      const riskArc = document.getElementById('riskArc');
+      const offset = GAUGE_CIRCUMFERENCE * (1 - riskPct / 100);
+      riskArc.style.strokeDashoffset = offset.toFixed(2);
+      document.getElementById('riskPercentText').textContent = `${riskPct}%`;
+
+      const statusBadge = document.getElementById('statusBadge');
+      const statusDot = document.getElementById('statusDot');
+      const statusBadgeText = document.getElementById('statusBadgeText');
+      const gaugeSlackText = document.getElementById('gaugeSlackText');
+      const gaugeActionHint = document.getElementById('gaugeActionHint');
+      const decisionHeadline = document.getElementById('decisionHeadline');
+      const decisionBody = document.getElementById('decisionBody');
+      const decisionTag = document.getElementById('decisionTag');
+
+      gaugeSlackText.textContent = slack >= 0 ? `+${slack} min` : `${slack} min`;
+
+      if (slack > 15) {
+        // SAFE
+        riskArc.style.stroke = '#3E8464';
+        statusBadge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold tracking-[0.06em] uppercase bg-[#E6F2EC] text-[#2B664A] border border-[#BBDAC9]';
+        statusDot.style.backgroundColor = '#3E8464';
+        statusBadgeText.textContent = 'SAFE';
+        gaugeSlackText.className = 'text-xl font-extrabold text-[#2B664A] tabular-nums';
+        gaugeActionHint.textContent = 'Continue monitoring';
+
+        highlightClassRow('rowSafe', true, 'bg-[#E6F2EC]', 'text-[#23543D]', '#3E8464');
+        highlightClassRow('rowAtRisk', false);
+        highlightClassRow('rowMissed', false);
+
+        decisionHeadline.textContent = 'SAFE in this example.';
+        decisionBody.textContent = 'Buffer exceeds 15 minutes. No alert needed; keep tracking live arrival updates silently.';
+        decisionTag.textContent = 'Policy: Silent Monitoring';
+      } else if (slack >= 0) {
+        // AT_RISK
+        riskArc.style.stroke = '#B88B3A';
+        statusBadge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold tracking-[0.06em] uppercase bg-[#F6EDD9] text-[#8E6823] border border-[#E2C992]';
+        statusDot.style.backgroundColor = '#B88B3A';
+        statusBadgeText.textContent = 'AT_RISK';
+        gaugeSlackText.className = 'text-xl font-extrabold text-[#8E6823] tabular-nums';
+        gaugeActionHint.textContent = 'Prepare fallback';
+
+        highlightClassRow('rowSafe', false);
+        highlightClassRow('rowAtRisk', true, 'bg-[#F6EDD9]', 'text-[#735217]', '#B88B3A');
+        highlightClassRow('rowMissed', false);
+
+        decisionHeadline.textContent = 'AT_RISK in this example.';
+        decisionBody.textContent = 'Prepare a fallback; notify only when the configured policy passes.';
+        decisionTag.textContent = 'Policy: Monitor & Standby';
+      } else {
+        // MISSED_LIKELY
+        riskArc.style.stroke = '#C93B2B';
+        statusBadge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold tracking-[0.06em] uppercase bg-[#FCECEB] text-[#B53324] border border-[#EAB3AD]';
+        statusDot.style.backgroundColor = '#C93B2B';
+        statusBadgeText.textContent = 'MISSED_LIKELY';
+        gaugeSlackText.className = 'text-xl font-extrabold text-[#C93B2B] tabular-nums';
+        gaugeActionHint.textContent = 'Alert passenger & rebook';
+
+        highlightClassRow('rowSafe', false);
+        highlightClassRow('rowAtRisk', false);
+        highlightClassRow('rowMissed', true, 'bg-[#FCECEB]', 'text-[#A6281A]', '#C93B2B');
+
+        decisionHeadline.textContent = 'MISSED_LIKELY in this example.';
+        decisionBody.textContent = 'Trigger immediate advisory alert and surface later alternative trains from Kharagpur.';
+        decisionTag.textContent = 'Policy: Immediate Alert';
+      }
+    }
+
+    // Initialize default Sample Delay state on load
+    window.onload = function () {
+      recalculate();
+    };
+  </script>
+</body>
+</html>

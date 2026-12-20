@@ -1,7 +1,19 @@
 # TransferIQ (Fog Mode) — Project Plan, Folder Structure, AWS Responsibilities & Required References
 
-> **Source Reference:** [01_Fog_Mode_Technical_Concept.pdf](file:///home/rudraneel-mayur/Desktop/TransferIQ/docs/01_Fog_Mode_Technical_Concept.pdf)  
+> **Source Reference:** [`01_Fog_Mode_Technical_Concept.pdf`](01_Fog_Mode_Technical_Concept.pdf)
+>
 > **Scope:** Implementation approach, proposed repository structure, AWS services & user-side AWS setup, and external data/references you need to provide.
+
+> **Note:** This planning document describes the proposed monorepo layout (`apps/web`, `packages/domain`, `services/*`). The current implementation lives in `frontend/`, `backend/`, `infra/`, `data/`, `tests/`, and `scripts/` — see the root [`README.md`](../README.md) for the actual layout.
+
+## Contents
+
+- [1. How We Will Approach the Problem](#1-how-we-will-approach-the-problem)
+- [2. Proposed Project Folder Structure](#2-proposed-project-folder-structure)
+- [3. AWS Services Selection](#3-aws-services-selection)
+- [4. What Needs to Be Done in AWS by You](#4-what-needs-to-be-done-in-aws-by-you)
+- [5. Sources & References You Need to Provide](#5-sources--references-you-need-to-provide)
+- [6. Recommended Next Step](#6-recommended-next-step)
 
 ---
 
@@ -18,7 +30,9 @@ Our engineering approach follows the core constraints in the technical concept n
 
 2. **Conservative, Interval-Based Connection Risk Evaluation**
    - Transfer slack is computed as:
+
      $$\text{slack} = \text{second-train departure} - \text{first-train predicted arrival} - \text{minimum transfer time}$$
+
    - Arrival predictions produce a time **interval** (earliest–latest expected arrival with uncertainty margin) rather than a falsely precise timestamp.
    - Stale observations automatically widen the uncertainty margin or fall back to **timetable-only mode** with explicit UI disclosure.
    - Minimum transfer time is station-specific when verified data exists, and otherwise clearly marked as a **user-configurable estimate**.
@@ -103,9 +117,10 @@ TransferIQ/
 
 ---
 
-## 3. AWS Services Selection (Requested + Recommended Additions)
+## 3. AWS Services Selection
 
-### Core Services Requested by You
+### Core Services Requested
+
 | AWS Service | Role in TransferIQ |
 | :--- | :--- |
 | **Amazon EventBridge** | Central event bus (`TrainStatusUpdated`, `ConnectionRiskEvaluated`, `AlertTriggered`) + EventBridge Scheduler for periodic feed polling and staleness checks. |
@@ -114,6 +129,7 @@ TransferIQ/
 | **Amazon SNS** | Asynchronous fan-out for risk alerts (SMS, Email, Mobile Push via platform endpoints, or webhook/Web Push dispatcher Lambda subscription). |
 
 ### Recommended Additional AWS Services (Aligned with Concept PDF)
+
 | AWS Service | Why We Add It |
 | :--- | :--- |
 | **Amazon API Gateway (HTTP API)** | Exposes REST/JSON endpoints for the PWA (`POST /trips`, `GET /trips/{id}/pack`, `POST /observations/sync`). |
@@ -126,20 +142,23 @@ TransferIQ/
 
 ---
 
-## 4. What Needs to Be Done in AWS by You (User / Team Responsibilities)
+## 4. What Needs to Be Done in AWS by You
 
-Because I do not have direct access to your AWS console, billing account, or IAM credentials, the following actions must be performed by your team in AWS:
+Because I do not have direct access to your AWS console, billing account, or IAM credentials, the following actions must be performed by your team in AWS.
 
 ### A. Account, IAM & CLI Environment Setup
+
 1. **AWS Account & Region Selection:** Choose a primary deployment region (e.g., `ap-south-1` Mumbai for lowest latency to Indian rail users and Indian API endpoints).
 2. **IAM User / SSO Role:** Create an IAM developer role or CLI profile (`aws configure` / `aws sso login`) with permissions to deploy CloudFormation/CDK stacks (Lambda, DynamoDB, EventBridge, SQS, Step Functions, SNS, S3, CloudFront, API Gateway, IAM, CloudWatch).
 3. **AWS CDK Bootstrap:** Run `cdk bootstrap aws://<ACCOUNT_ID>/ap-south-1` once in your terminal before the first deployment.
-4. **Billing / Budget Alert:** Set a monthly AWS Budget alarm (e.g., \$5–\$20) in the AWS Billing console to protect hackathon credits.
+4. **Billing / Budget Alert:** Set a monthly AWS Budget alarm (e.g., `$5–$20`) in the AWS Billing console to protect hackathon credits.
 
 ### B. Secrets & External Credentials Configuration
+
 5. **Populate Secrets Manager / SSM:** After CDK creates the secret placeholders, paste your actual API credentials (if obtained) and Web Push VAPID keys into AWS Secrets Manager / SSM Parameter Store.
 
 ### C. Notification Channel Verification (SNS / SES)
+
 6. **SNS Topic Subscriptions & Testing:** Confirm email/SMS test subscriptions in the SNS console (AWS requires clicking the confirmation link for email).
 7. **SNS SMS Sandbox / Origination Identity (if using SMS):**
    - By default, new AWS accounts start in the **SNS SMS Sandbox**. You must register and verify your test phone numbers in the SNS Console (or request production SMS access / Indian DLT Sender ID registration if targeting general Indian mobile numbers).
@@ -147,12 +166,13 @@ Because I do not have direct access to your AWS console, billing account, or IAM
 8. **SES Sandbox (if adding rich HTML emails via SES):** Verify sender and recipient email addresses in Amazon SES.
 
 ### D. Deployment & Monitoring Verification
+
 9. **Run CDK Deploy & Smoke Test:** Execute `cdk deploy --all` from `infra/cdk` and verify API Gateway URLs and CloudFront domain.
 10. **Review CloudWatch Dashboard & Alarms:** Confirm the ingestion heartbeat, DLQ alarm, and X-Ray service map show healthy traces after seeding demo data.
 
 ---
 
-## 5. Sources & References I Cannot Take Myself (What You Need to Provide)
+## 5. Sources & References You Need to Provide
 
 Per the technical concept note's strict rules against unauthorized scraping and unverified claims, **I cannot obtain restricted API keys, proprietary datasets, or legal data agreements on my own**. Please provide or confirm the following:
 
@@ -170,6 +190,7 @@ Per the technical concept note's strict rules against unauthorized scraping and 
 ## 6. Recommended Next Step
 
 Once you review this plan and confirm:
+
 1. Which **target train corridor(s)** we should model first,
 2. Whether you have an **authorized live API** or want to start with the **Demo/Seeded Adapter + pluggable NTES boundary**, and
 3. Your preferred **implementation language** for the Lambda services (**TypeScript/Node.js** matching `apps/web` & `infra/cdk`, or **Python** for data/engine Lambdas),
