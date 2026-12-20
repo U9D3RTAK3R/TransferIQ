@@ -531,10 +531,27 @@ export async function fetchLiveTrainObservation(
       return normalized;
     }
 
-    const url = new URL(buildApiUrl('/api/trains/status'), API_BASE_URL || 'http://localhost:8787');
-    url.searchParams.set('trainNumber', query.trainNumber);
-    url.searchParams.set('travelDate', query.travelDate);
-    const res = await fetchWithTimeout(url.toString(), {}, options.signal);
+    if (!API_BASE_URL) {
+      throw new Error('Backend API URL is not configured.');
+    }
+    const base = API_BASE_URL;
+    const isLocalHost = /:\/\/(localhost|127\.0\.0\.1|10\.0\.2\.2)(:\d+)?/i.test(base);
+    const primaryUrl = new URL(
+      isLocalHost || base.endsWith('/api')
+        ? buildApiUrl('/api/trains/status')
+        : `${base}/trains/status`,
+      base
+    );
+    primaryUrl.searchParams.set('trainNumber', query.trainNumber);
+    primaryUrl.searchParams.set('travelDate', query.travelDate);
+    let res = await fetchWithTimeout(primaryUrl.toString(), {}, options.signal);
+
+    if (res.status === 404 && !isLocalHost && !base.endsWith('/api')) {
+      const fallbackUrl = new URL(buildApiUrl('/api/trains/status'), base);
+      fallbackUrl.searchParams.set('trainNumber', query.trainNumber);
+      fallbackUrl.searchParams.set('travelDate', query.travelDate);
+      res = await fetchWithTimeout(fallbackUrl.toString(), {}, options.signal);
+    }
 
     if (res.status === 429) {
       const retrySec = parseRetryAfterSeconds(res);

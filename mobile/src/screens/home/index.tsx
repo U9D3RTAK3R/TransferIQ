@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
+  AppState,
   Platform,
   Pressable,
   RefreshControl,
@@ -102,6 +103,7 @@ import {
   saveTripAlertState,
 } from '@/services/live-api-client';
 import { performCellTowerPoll, type CellPollUpdate } from '@/services/cellPolling';
+import { requestCellLocationPermission } from '@/services/stationLocator';
 import { useTheme } from '@/theme/ThemeContext';
 import {
   loadJourneyPackOffline,
@@ -342,12 +344,14 @@ export function HomeScreen() {
   const [unreadCellCount, setUnreadCellCount] = useState(0);
   const [secondsUntilNextScan, setSecondsUntilNextScan] = useState(60);
   const [isScanningCell, setIsScanningCell] = useState(false);
+  const [cellPermissionDenied, setCellPermissionDenied] = useState(false);
   const [cellPositionOverride, setCellPositionOverride] = useState<{
     stationCode: string;
     capturedAtIso: string;
   } | null>(null);
   const isCellPollingRef = useRef(false);
   const lastResolvedCellStationRef = useRef<string | null>(null);
+  const lastCellIdRef = useRef<number | null>(null);
 
   const [travelDate, setTravelDate] = useState<string>(todayDateStr);
   const [showDatePicker, setShowDatePicker] = useState(false);
@@ -816,15 +820,37 @@ export function HomeScreen() {
     staticFallbackSchedules,
   ]);
 
-  const leg1PickerOptions: PickerOption[] = useMemo(
-    () => leg1TrainOptions.map((t) => ({ code: t.trainNumber, name: t.trainName })),
-    [leg1TrainOptions]
-  );
+  const leg1PickerOptions: (PickerOption & InlineDropdownOption)[] = useMemo(() => {
+    const scheduleByNo = new Map(leg1CorridorSchedules.map((s) => [s.trainNumber, s]));
+    return leg1TrainOptions.map((t) => {
+      const sched = scheduleByNo.get(t.trainNumber);
+      const depStop = sched?.stops.find((s) => s.stationCode === origin);
+      const arrStop = sched?.stops.find((s) => s.stationCode === interchange);
+      const dep = depStop?.scheduledDeparture ?? depStop?.scheduledArrival;
+      const arr = arrStop?.scheduledArrival ?? arrStop?.scheduledDeparture;
+      return {
+        code: t.trainNumber,
+        name: t.trainName,
+        subtitle: dep && arr ? `${dep} → ${arr}` : undefined,
+      };
+    });
+  }, [leg1TrainOptions, leg1CorridorSchedules, origin, interchange]);
 
-  const leg2PickerOptions: PickerOption[] = useMemo(
-    () => leg2TrainOptions.map((t) => ({ code: t.trainNumber, name: t.trainName })),
-    [leg2TrainOptions]
-  );
+  const leg2PickerOptions: (PickerOption & InlineDropdownOption)[] = useMemo(() => {
+    const scheduleByNo = new Map(staticFallbackSchedules.map((s) => [s.trainNumber, s]));
+    return leg2TrainOptions.map((t) => {
+      const sched = scheduleByNo.get(t.trainNumber);
+      const depStop = sched?.stops.find((s) => s.stationCode === interchange);
+      const arrStop = sched?.stops.find((s) => s.stationCode === destination);
+      const dep = depStop?.scheduledDeparture ?? depStop?.scheduledArrival;
+      const arr = arrStop?.scheduledArrival ?? arrStop?.scheduledDeparture;
+      return {
+        code: t.trainNumber,
+        name: t.trainName,
+        subtitle: dep && arr ? `${dep} → ${arr}` : undefined,
+      };
+    });
+  }, [leg2TrainOptions, staticFallbackSchedules, interchange, destination]);
 
   // Clear incompatible selected train when station endpoints change
   useEffect(() => {
@@ -1030,15 +1056,13 @@ export function HomeScreen() {
 
   const nowIso = useMemo(() => new Date(nowTickMs).toISOString(), [nowTickMs]);
 
-  // Reload live telemetry automatically whenever any trip builder parameter changes
+  // Reset celebration state when trip builder inputs change (no automatic API fetch)
   useEffect(() => {
     if (!hasMountedTripBuilderRef.current) {
       hasMountedTripBuilderRef.current = true;
       return;
     }
-    clearLiveApiCache();
     lastVerdictStateRef.current = 'none';
-    setLiveRefreshTick((t) => t + 1);
   }, [
     origin,
     interchange,
@@ -1050,34 +1074,17 @@ export function HomeScreen() {
     leg2DepartureTime,
   ]);
 
-  const lastAutoRedirectKeyRef = useRef('');
+  const [committedSearchKey, setCommittedSearchKey] = useState('');
+  const currentSearchKey = areAllTrainIdentitiesReady
+    ? `${origin}|${interchange}|${destination}|${travelDate}|${leg1TrainNo}|${leg2TrainNo}|${leg1DepartureTime}|${leg2DepartureTime}`
+    : '';
+  const isSearchCommitted = Boolean(
+    areAllTrainIdentitiesReady && committedSearchKey === currentSearchKey
+  );
 
-  // Auto-redirect to Timing view once both trains and route are given
+  // Fetch live Leg 1 + Leg 2 train observations ONLY on manual Search / Reload click
   useEffect(() => {
-    if (!areAllTrainIdentitiesReady || hasRouteConflict) {
-      lastAutoRedirectKeyRef.current = '';
-      return;
-    }
-    const key = `${origin}|${interchange}|${destination}|${travelDate}|${leg1TrainNo}|${leg2TrainNo}`;
-    if (lastAutoRedirectKeyRef.current !== key) {
-      lastAutoRedirectKeyRef.current = key;
-      setOpenDropdown(null);
-      setActiveView('timing');
-    }
-  }, [
-    areAllTrainIdentitiesReady,
-    hasRouteConflict,
-    origin,
-    interchange,
-    destination,
-    travelDate,
-    leg1TrainNo,
-    leg2TrainNo,
-  ]);
-
-  // Live API fetch loop with sequential requests, NetInfo/error handling & silent reconnect polling
-  useEffect(() => {
-    if (!areAllTrainIdentitiesReady) {
+    if (!areAllTrainIdentitiesReady || liveRefreshTick === 0) {
       setIsFetchingLive(false);
       return;
     }
@@ -1219,29 +1226,13 @@ export function HomeScreen() {
       }
     };
 
-    initialTimer = setTimeout(() => {
-      void runFetch();
-    }, 150);
-
-    const pollMs = Math.max(30, liveConfig.pollIntervalSeconds) * 1000;
-    pollTimer = setInterval(() => {
-      void runFetch();
-    }, pollMs);
+    void runFetch();
 
     return () => {
       cancelled = true;
-      if (initialTimer !== undefined) clearTimeout(initialTimer);
-      if (pollTimer !== undefined) clearInterval(pollTimer);
       controller.abort();
     };
-  }, [
-    areAllTrainIdentitiesReady,
-    liveConfig,
-    leg1TrainNo,
-    leg2TrainNo,
-    travelDate,
-    liveRefreshTick,
-  ]);
+  }, [liveRefreshTick]);
 
   const liveLeg1Observation = areAllTrainIdentitiesReady
     ? (liveObservationsByKey[`${leg1TrainNo}#${travelDate}`] ?? null)
@@ -1759,9 +1750,9 @@ export function HomeScreen() {
     };
   }, [isNetworkOffline]);
 
-  // Create or refresh the server trip pack whenever a valid trip is ready
+  // Create or refresh the server trip pack ONLY after Search is committed
   useEffect(() => {
-    if (!trip || isLeg1AfterLeg2 || isNetworkOffline || serverHealthy !== true) return;
+    if (!isSearchCommitted || !trip || isLeg1AfterLeg2 || isNetworkOffline || serverHealthy !== true) return;
     const syncKey = `${trip.tripId}#${trip.minTransferMinutes}#${trip.alertThresholdMinutes}#${trip.leg1.trainNumber}#${trip.leg2.trainNumber}#${trip.travelDate}`;
     if (serverSyncKeyRef.current === syncKey) return;
     serverSyncKeyRef.current = syncKey;
@@ -1798,7 +1789,7 @@ export function HomeScreen() {
     return () => {
       active = false;
     };
-  }, [trip, isLeg1AfterLeg2, isNetworkOffline, serverHealthy]);
+  }, [isSearchCommitted, trip, isLeg1AfterLeg2, isNetworkOffline, serverHealthy]);
 
   // Persist the current evaluation as an offline journey pack
   useEffect(() => {
@@ -1984,17 +1975,26 @@ export function HomeScreen() {
     return Array.from(new Set(codes));
   }, [staticLeg1Schedule, staticLeg2Schedule, origin, interchange, destination]);
 
-  const runCellPoll = async (opts?: { manual?: boolean }) => {
+  const runCellPoll = async (opts?: { manual?: boolean; requestPerms?: boolean }) => {
     if (isCellPollingRef.current) return;
     isCellPollingRef.current = true;
     setIsScanningCell(true);
     try {
+      if (opts?.requestPerms && Platform.OS === 'android') {
+        const perm = await requestCellLocationPermission();
+        setCellPermissionDenied(perm !== 'granted');
+      }
       const update = await performCellTowerPoll({
         previousStationCode: lastResolvedCellStationRef.current,
+        previousCellId: lastCellIdRef.current,
         routeStopCodes,
       });
+      setCellPermissionDenied(Boolean(update.permissionDenied));
       if (update.resolvedStationCode) {
         lastResolvedCellStationRef.current = update.resolvedStationCode;
+      }
+      if (update.cellId !== null) {
+        lastCellIdRef.current = update.cellId;
       }
       if (update.routePositionUpdated && update.resolvedStationCode) {
         setCellPositionOverride({
@@ -2002,7 +2002,16 @@ export function HomeScreen() {
           capturedAtIso: update.capturedAtIso,
         });
       }
-      setCellUpdates((prev) => [update, ...prev].slice(0, 40));
+      const cutoffMs = Date.now() - 5 * 60_000;
+      setCellUpdates((prev) =>
+        [update, ...prev]
+          .filter((item) => {
+            const ts = Date.parse(item.capturedAtIso);
+            return !Number.isFinite(ts) || ts >= cutoffMs;
+          })
+          .slice(0, 5)
+      );
+      setNowTickMs(Date.now());
       if (!opts?.manual) {
         setUnreadCellCount((c) => Math.min(99, c + 1));
       }
@@ -2013,7 +2022,14 @@ export function HomeScreen() {
     }
   };
 
-  // 1-minute cellular tower tracking loop + 1s countdown
+  // Request cellular/location permissions once on Android launch and perform initial scan
+  useEffect(() => {
+    if (Platform.OS === 'android') {
+      void runCellPoll({ manual: true, requestPerms: true });
+    }
+  }, []);
+
+  // 1-minute cellular tower tracking loop + 1s countdown + AppState foreground refresh
   useEffect(() => {
     const pollId = setInterval(() => {
       void runCellPoll();
@@ -2021,9 +2037,16 @@ export function HomeScreen() {
     const countdownId = setInterval(() => {
       setSecondsUntilNextScan((sec) => (sec <= 1 ? 60 : sec - 1));
     }, 1000);
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        setNowTickMs(Date.now());
+        void runCellPoll({ manual: false });
+      }
+    });
     return () => {
       clearInterval(pollId);
       clearInterval(countdownId);
+      sub.remove();
     };
   }, [routeStopCodes]);
 
@@ -2615,9 +2638,28 @@ export function HomeScreen() {
                 onClose={() => setOpenDropdown(null)}
               />
 
-              <Text style={[styles.groupLegend, { color: palette.muted, borderBottomColor: palette.border }]}>
-                2. TRAINS &amp; TIMES
-              </Text>
+              <View style={[styles.groupLegendRow, { borderBottomColor: palette.border }]}>
+                <Text style={[styles.groupLegendText, { color: palette.muted }]}>
+                  2. TRAINS &amp; TIMES
+                </Text>
+                <BrutalButton
+                  palette={palette}
+                  label={isFetchingLive ? 'Searching…' : 'Search'}
+                  variant="toolbar"
+                  size="sm"
+                  disabled={!areAllTrainIdentitiesReady || isFetchingLive}
+                  accessibilityLabel="Search live train status"
+                  onPress={() => {
+                    if (!areAllTrainIdentitiesReady || isFetchingLive) return;
+                    clearLiveApiCache();
+                    lastVerdictStateRef.current = 'none';
+                    setOpenDropdown(null);
+                    setCommittedSearchKey(currentSearchKey);
+                    setActiveView('timing');
+                    setLiveRefreshTick((t) => t + 1);
+                  }}
+                />
+              </View>
 
               <InlineDropdownField
                 label="First train number"
@@ -2630,16 +2672,17 @@ export function HomeScreen() {
                 options={leg1PickerOptions}
                 selectedCode={leg1TrainNo}
                 isOpen={openDropdown === 'leg1'}
+                isLoading={isLoadingLeg1Corridor}
                 searchable
-                searchPlaceholder="Type train no. or name (e.g. 12004)…"
+                searchPlaceholder="Type train no. or name (e.g. 12004, Shatabdi)…"
                 emptyMessage={
                   isLoadingLeg1Corridor
-                    ? 'Loading forward trains…'
+                    ? 'Fetching latest trains…'
                     : origin && interchange && origin !== interchange
-                      ? `No direct forward trains from ${origin} to ${interchange}.`
+                      ? `No matching trains from ${origin} to ${interchange}.`
                       : origin
-                        ? `No trains found departing ${origin}.`
-                        : 'No trains available.'
+                        ? `No matching trains departing ${origin}.`
+                        : 'No matching trains.'
                 }
                 invalid={Boolean(leg1TrainNo && leg2TrainNo && leg1TrainNo === leg2TrainNo)}
                 palette={palette}
@@ -2662,16 +2705,17 @@ export function HomeScreen() {
                 options={leg2PickerOptions}
                 selectedCode={leg2TrainNo}
                 isOpen={openDropdown === 'leg2'}
+                isLoading={isLoadingLeg2Corridor}
                 searchable
-                searchPlaceholder="Type train no. or name (e.g. 12420)…"
+                searchPlaceholder="Type train no. or name (e.g. 12420, Vande Bharat)…"
                 emptyMessage={
                   isLoadingLeg2Corridor
-                    ? 'Loading forward trains…'
+                    ? 'Fetching latest trains…'
                     : interchange && destination && interchange !== destination
-                      ? `No direct forward trains from ${interchange} to ${destination}.`
+                      ? `No matching trains from ${interchange} to ${destination}.`
                       : interchange
-                        ? `No trains found departing ${interchange}.`
-                        : 'No trains available.'
+                        ? `No matching trains departing ${interchange}.`
+                        : 'No matching trains.'
                 }
                 invalid={Boolean(leg1TrainNo && leg2TrainNo && leg1TrainNo === leg2TrainNo)}
                 palette={palette}
@@ -2835,7 +2879,7 @@ export function HomeScreen() {
             />
 
             <View style={styles.cardBody}>
-              {!trip ? (
+              {!trip || !isSearchCommitted ? (
                 <View
                   style={[
                     styles.emptyBox,
@@ -2845,7 +2889,9 @@ export function HomeScreen() {
                   <Text style={[styles.emptyText, { color: palette.muted }]}>
                     {isLoadingCatalog || isLoadingShards
                       ? 'Loading stations and train times…'
-                      : 'Enter start station, change station, destination, and both trains above to inspect your connection.'}
+                      : trip && areAllTrainIdentitiesReady
+                        ? 'Tap Search in 2. Trains & times to fetch live status and inspect your connection.'
+                        : 'Enter start station, change station, destination, and both trains in Details first.'}
                   </Text>
                 </View>
               ) : isLeg1AfterLeg2 ? (
@@ -3487,6 +3533,8 @@ export function HomeScreen() {
         updates={cellUpdates}
         secondsUntilNextScan={secondsUntilNextScan}
         isScanning={isScanningCell}
+        permissionDenied={cellPermissionDenied}
+        onRequestPermissions={() => void runCellPoll({ manual: true, requestPerms: true })}
         onScanNow={() => void runCellPoll({ manual: true })}
         onOpenNativeDevPanel={() => setActiveTopbarPanel('cell')}
         onClose={() => setCellFeedVisible(false)}
@@ -3522,6 +3570,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
+  },
+  groupLegendRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    paddingBottom: 4,
+    borderBottomWidth: 1.5,
+  },
+  groupLegendText: {
+    ...typography.monoBold,
+    fontSize: 11,
+    letterSpacing: 0.6,
   },
   fallbackScrollList: {
     maxHeight: 316,

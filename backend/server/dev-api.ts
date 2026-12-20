@@ -247,11 +247,13 @@ export function startApiServer(port = Number(process.env.PORT ?? 8787)) {
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isMain) {
-  try {
-    const proc = process as NodeJS.Process & { loadEnvFile?: (filePath?: string) => void };
-    proc.loadEnvFile?.(path.join(repoRoot, '.env'));
-  } catch {
-    // .env is optional; environment variables may also be supplied by the shell.
+  const proc = process as NodeJS.Process & { loadEnvFile?: (filePath?: string) => void };
+  for (const envPath of [path.join(repoRoot, 'backend', '.env'), path.join(repoRoot, '.env')]) {
+    try {
+      proc.loadEnvFile?.(envPath);
+    } catch {
+      // .env is optional; environment variables may also be supplied by the shell.
+    }
   }
   startApiServer();
 }

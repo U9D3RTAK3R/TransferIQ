@@ -101,7 +101,13 @@ export async function apiHandler(event: ApiGatewayHttpEvent): Promise<ApiGateway
   const contactsTable = process.env.TRIP_CONTACTS_TABLE_NAME ?? '';
   const dedupTable = process.env.ALERT_DEDUP_TABLE_NAME ?? '';
 
-  if (event.routeKey === 'GET /trains/status') {
+  const normalizedRouteKey = event.routeKey.replace(/^([A-Z]+)\s+\/api(\/|$)/, '$1 $2');
+
+  if (normalizedRouteKey === 'GET /health') {
+    return respond(200, { ok: true, serverTimeIso: new Date().toISOString() });
+  }
+
+  if (normalizedRouteKey === 'GET /trains/status') {
     const trainNumber = event.queryStringParameters?.trainNumber?.trim();
     const travelDate = event.queryStringParameters?.travelDate?.trim();
     if (!trainNumber || !travelDate) {

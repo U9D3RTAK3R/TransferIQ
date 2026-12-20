@@ -2,8 +2,21 @@ import type { TripPackViewModel } from '../contracts';
 
 const BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') ?? '';
 
+function resolveUrl(path: string): string {
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  if (!BASE) return normalized;
+  if (BASE.endsWith('/api') && normalized.startsWith('/api/')) {
+    return `${BASE}${normalized.slice(4)}`;
+  }
+  const isRemoteGateway = /^https?:\/\/(?!localhost|127\.0\.0\.1)/i.test(BASE);
+  if (isRemoteGateway && !BASE.endsWith('/api') && normalized.startsWith('/api/')) {
+    return `${BASE}${normalized.slice(4)}`;
+  }
+  return `${BASE}${normalized}`;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await fetch(resolveUrl(path), {
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     ...init,
   });

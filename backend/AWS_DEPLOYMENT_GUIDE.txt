@@ -1,0 +1,96 @@
+TransferIQ — AWS Deployment Map (DynamoDB, SNS, EventBridge, Lambda & CDK)
+===========================================================================
+
+All AWS infrastructure is defined as code in:
+  infra/transferiq-stack.ts
+  infra/cdk-app.ts
+
+1. WHERE EACH BACKEND COMPONENT DEPLOYS IN AWS
+----------------------------------------------
+
+A. AWS Lambda Functions (bundled from backend/ into dist/lambda/ via `npm run build:lambdas`)
+  1) IngestionLambda
+     - Source:   backend/ingestion/handler.ts (handler: handler.handler)
+     - Bundle:   dist/lambda/ingestion/
+     - Role:     Polls live rail feed (irctc.dev / authorized feed), writes TrainObservations
+                 to DynamoDB, and emits TrainStatusUpdated events to EventBridge.
+     - Trigger:  EventBridge PeriodicFeedPollRule (every 5 minutes) + manual/scheduled events.
+
+  2) TripApiLambda
+     - Source:   backend/connection-engine/api-handler.ts (handler: api-handler.apiHandler)
+     - Bundle:   dist/lambda/connection-engine/
+     - Role:     HTTP API backend for /health, /trains/status, /trips, /trips/{tripId}/pack,
+                 /trips/{tripId}, /trips/{tripId}/notifications/sms, /trips/{tripId}/complete.
+     - Trigger:  Amazon API Gateway v2 (TransferIqHttpApi).
+
+  3) ConnectionEvaluatorLambda
+     - Source:   backend/connection-engine/evaluator-handler.ts (handler: evaluator-handler.sqsEvaluatorHandler)
+     - Bundle:   dist/lambda/connection-engine/
+     - Role:     Evaluates impacted active trips (via TrainDateIndex & TrainDateIndexLeg2 GSIs)
+                 and starts the Step Functions fallback + alert workflow when at risk.
+     - Trigger:  SQS ConnectionEvaluationQueue (batchSize: 10).
+
+  4) FallbackSearchLambda
+     - Source:   backend/connection-engine/fallback-task.ts (handler: fallback-task.fallbackSearchTaskHandler)
+     - Bundle:   dist/lambda/connection-engine/
+     - Role:     Finds later alternative trains from the interchange station.
+     - Trigger:  AWS Step Functions (FallbackAndAlertStateMachine).
+
+  5) NotificationDispatcherLambda
+     - Source:   backend/notifications/dispatcher.ts (handler: dispatcher.dispatchNotificationHandler)
+     - Bundle:   dist/lambda/notifications/
+     - Role:     Checks opt-in consent & AlertDeduplicationTable cooldown, then publishes
+                 alerts via Amazon SNS (Topic + direct transactional SMS).
+     - Trigger:  AWS Step Functions (FallbackAndAlertStateMachine).
+
+B. Amazon DynamoDB Tables (all PAY_PER_REQUEST with TTL enabled)
+  - TrainObservationsTable  (pk, sk, ttlEpochSeconds)
+  - TripsTable              (pk, sk, ttlEpochSeconds + GSIs: TrainDateIndex, TrainDateIndexLeg2)
+  - TripContactsTable       (pk, ttlEpochSeconds — ephemeral SMS opt-in numbers, hard-deleted on end/expiry)
+  - AlertDeduplicationTable (pk, ttlEpochSeconds — alert cooldown & escalation state)
+
+C. Amazon EventBridge + SQS
+  - Event Bus: transferiq-fog-mode-bus (TransferIqEventBus)
+  - Rule 1:    PeriodicFeedPollRule -> invokes IngestionLambda every 5 minutes
+  - Rule 2:    RouteTrainStatusToEvaluationQueue (source: transferiq.ingestion, detailType: TrainStatusUpdated)
+               -> pushes events to ConnectionEvaluationQueue (with ConnectionEvaluationDlq after 3 retries)
+
+D. Amazon SNS
+  - Topic:     ConnectionAlertsTopic (displayName: TransferIQ Fog Mode Connection Alerts)
+  - Direct SMS: NotificationDispatcherLambda has sns:Publish permission for transactional SMS
+                (only when user explicitly opts in via /trips/{tripId}/notifications/sms).
+
+E. Step Functions, API Gateway & Frontend CDN
+  - Step Functions: FallbackAndAlertStateMachine (SearchFallbackTrains -> EvaluateAndDispatchAlert)
+  - API Gateway:    TransferIqHttpApi (HTTP API v2 with CORS enabled)
+  - S3 + CloudFront: TransferIqStaticAssetsBucket + TransferIqCdn (optional static frontend hosting)
+  - CloudWatch:     EvaluationDlqAlarm + TransferIq-FogMode-Operations dashboard
+
+
+2. HOW TO DEPLOY (STEP-BY-STEP)
+-------------------------------
+
+Step 1 — Configure AWS CLI & CDK Bootstrap (one-time per AWS account/region)
+  aws configure
+  npx cdk bootstrap aws://<ACCOUNT_ID>/ap-south-1
+
+Step 2 — Export your live rail feed env vars from backend/.env
+  cd ~/TransferIQ
+  set -a && source backend/.env && set +a
+
+Step 3 — Build Lambdas & Synthesize CloudFormation Template
+  npm run build:lambdas
+  npm run cdk:synth
+  (Outputs synthesized template to dist/cdk.out/)
+
+Step 4 — Deploy the Full AWS Stack
+  npm run cdk:deploy
+  (Or: npx cdk deploy --app "node --experimental-strip-types infra/cdk-app.ts" --output dist/cdk.out)
+
+Step 5 — Note the Outputs
+  After `cdk deploy` completes, CDK prints:
+  - HttpApiUrl (e.g. https://<api-id>.execute-api.ap-south-1.amazonaws.com)
+  - AlertsTopicArn
+  - CloudFrontDistributionDomain
+  Point VITE_API_BASE_URL (in .env / frontend/.env) and EXPO_PUBLIC_API_BASE_URL (in mobile/.env)
+  to your deployed HttpApiUrl or custom domain (https://traffiq.duckdns.org).

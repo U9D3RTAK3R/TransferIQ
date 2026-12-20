@@ -15,7 +15,8 @@
       "package": "com.transferiq.app",
       "permissions": [
         "ACCESS_FINE_LOCATION",
-        "ACCESS_COARSE_LOCATION"
+        "ACCESS_COARSE_LOCATION",
+        "READ_PHONE_STATE"
       ],
       "adaptiveIcon": {
         "backgroundColor": "#F6F1E7",

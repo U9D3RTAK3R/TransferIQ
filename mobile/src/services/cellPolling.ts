@@ -1,3 +1,4 @@
+import * as Location from 'expo-location';
 import { Platform } from 'react-native';
 import {
   getCellLocatorCapabilities,
@@ -21,11 +22,32 @@ export interface CellPollUpdate {
   coordinates: { latitude: number; longitude: number } | null;
   deltaFromLastLabel: string;
   routePositionUpdated: boolean;
+  permissionDenied?: boolean;
+  locationDisabled?: boolean;
   note: string;
+}
+
+async function safeGetLastKnownCoordinates(): Promise<{
+  latitude: number;
+  longitude: number;
+} | null> {
+  try {
+    const perm = await Location.getForegroundPermissionsAsync();
+    if (perm.status !== 'granted') return null;
+    const pos = await Location.getLastKnownPositionAsync();
+    if (!pos) return null;
+    return {
+      latitude: pos.coords.latitude,
+      longitude: pos.coords.longitude,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function performCellTowerPoll(opts: {
   previousStationCode: string | null;
+  previousCellId?: number | null;
   routeStopCodes: string[];
 }): Promise<CellPollUpdate> {
   const nowIso = new Date().toISOString();
@@ -34,9 +56,52 @@ export async function performCellTowerPoll(opts: {
   try {
     const caps = await getCellLocatorCapabilities();
     if (Platform.OS !== 'web' && caps.nativeAvailable) {
-      const [snapshot, towers] = await Promise.all([
+      if (caps.fineLocation !== 'granted') {
+        return {
+          id,
+          capturedAtIso: nowIso,
+          source: 'native_cell',
+          radioType: 'PERMISSION_REQUIRED',
+          mcc: null,
+          mnc: null,
+          tacOrLac: null,
+          cellId: null,
+          signalDbm: null,
+          resolvedStationCode: null,
+          resolvedStationName: null,
+          coordinates: null,
+          deltaFromLastLabel: 'Location permission required',
+          routePositionUpdated: false,
+          permissionDenied: true,
+          note: 'Grant Location & Phone State permissions to scan live cellular towers.',
+        };
+      }
+
+      if (!caps.locationServicesEnabled) {
+        return {
+          id,
+          capturedAtIso: nowIso,
+          source: 'native_cell',
+          radioType: 'LOCATION_OFF',
+          mcc: null,
+          mnc: null,
+          tacOrLac: null,
+          cellId: null,
+          signalDbm: null,
+          resolvedStationCode: null,
+          resolvedStationName: null,
+          coordinates: null,
+          deltaFromLastLabel: 'Device Location Services OFF',
+          routePositionUpdated: false,
+          locationDisabled: true,
+          note: 'Turn on device Location Services so Android can report cell towers.',
+        };
+      }
+
+      const [snapshot, towers, coords] = await Promise.all([
         scanCellTowersSnapshot(),
         loadCorridorTowers(),
+        safeGetLastKnownCoordinates(),
       ]);
       const primary =
         snapshot.cells.find((c) => c.isRegistered) ??
@@ -51,11 +116,19 @@ export async function performCellTowerPoll(opts: {
         resolvedCode !== null &&
         opts.routeStopCodes.some((c) => c.toUpperCase() === resolvedCode.toUpperCase());
 
-      let deltaLabel = 'No station change';
+      let deltaLabel = 'No tower handoff';
       if (resolvedCode && opts.previousStationCode && resolvedCode !== opts.previousStationCode) {
         deltaLabel = `${opts.previousStationCode} → ${resolvedCode}`;
       } else if (resolvedCode) {
         deltaLabel = `At ${resolvedCode}`;
+      } else if (
+        primary?.cellId != null &&
+        opts.previousCellId != null &&
+        primary.cellId !== opts.previousCellId
+      ) {
+        deltaLabel = `Tower handoff: CID ${opts.previousCellId} → ${primary.cellId}`;
+      } else if (primary?.cellId != null) {
+        deltaLabel = `Serving CID ${primary.cellId}`;
       }
 
       return {
@@ -70,7 +143,7 @@ export async function performCellTowerPoll(opts: {
         signalDbm: primary?.dbm ?? primary?.rsrp ?? null,
         resolvedStationCode: resolvedCode,
         resolvedStationName: resolvedName,
-        coordinates: null,
+        coordinates: coords,
         deltaFromLastLabel: deltaLabel,
         routePositionUpdated: onRoute,
         note: stationMatch.label,
@@ -90,7 +163,7 @@ export async function performCellTowerPoll(opts: {
       resolvedStationCode: null,
       resolvedStationName: null,
       coordinates: null,
-      deltaFromLastLabel: 'Scan error',
+      deltaFromLastLabel: 'Scan error (safe fallback)',
       routePositionUpdated: false,
       note: err instanceof Error ? err.message : 'Cell scan failed',
     };
@@ -112,11 +185,11 @@ export async function performCellTowerPoll(opts: {
     deltaFromLastLabel:
       Platform.OS === 'web'
         ? 'Web browser fallback (no TelephonyManager)'
-        : 'Requires Android Dev Build for TelephonyManager',
+        : 'Requires Android Dev/Preview APK for TelephonyManager',
     routePositionUpdated: false,
     note:
       Platform.OS === 'web'
         ? 'Running on web preview — cellular hardware polling uses fallback mode.'
-        : 'Native cell-locator module unavailable in Expo Go; use Dev Client APK on Android.',
+        : 'Native cell-locator module unavailable in Expo Go; use standalone APK on Android.',
   };
 }

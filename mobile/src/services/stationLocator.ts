@@ -287,6 +287,7 @@ export async function requestCellLocationPermission(): Promise<'granted' | 'deni
       const results = await PermissionsAndroid.requestMultiple([
         PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
         PermissionsAndroid.PERMISSIONS.ACCESS_COARSE_LOCATION,
+        PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE,
       ]);
       const fine = results[PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION];
       if (fine === PermissionsAndroid.RESULTS.GRANTED) return 'granted';

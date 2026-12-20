@@ -12,6 +12,19 @@ import {
 import type { PendingSyncMutation } from '../offline/journey-pack-store';
 
 const API_BASE_URL = ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '').replace(/\/+$/, '');
+
+function buildBackendUrl(path: string): string {
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  if (!API_BASE_URL) return normalized;
+  if (API_BASE_URL.endsWith('/api') && normalized.startsWith('/api/')) {
+    return `${API_BASE_URL}${normalized.slice(4)}`;
+  }
+  const isRemoteGateway = /^https?:\/\/(?!localhost|127\.0\.0\.1)/i.test(API_BASE_URL);
+  if (isRemoteGateway && !API_BASE_URL.endsWith('/api') && normalized.startsWith('/api/')) {
+    return `${API_BASE_URL}${normalized.slice(4)}`;
+  }
+  return `${API_BASE_URL}${normalized}`;
+}
 const ENV_LIVE_API_URL = (import.meta.env.VITE_LIVE_TRAIN_API_URL as string | undefined) ?? '';
 const ENV_LIVE_PNR_API_URL = (import.meta.env.VITE_LIVE_PNR_API_URL as string | undefined) ?? '';
 const ENV_LIVE_API_KEY = (import.meta.env.VITE_LIVE_TRAIN_API_KEY as string | undefined) ?? '';
@@ -504,7 +517,7 @@ export async function fetchLiveTrainObservation(
       return normalized;
     }
 
-    const url = new URL(`${API_BASE_URL}/trains/status`);
+    const url = new URL(buildBackendUrl('/api/trains/status'), window.location.origin);
     url.searchParams.set('trainNumber', query.trainNumber);
     url.searchParams.set('travelDate', query.travelDate);
     const res = await fetchWithTimeout(url.toString(), {}, options.signal);
@@ -535,7 +548,14 @@ export async function fetchLiveTrainObservation(
           });
 
     if (obs.provenance.dataState === 'unavailable') {
-      throw new Error(obs.provenance.note ?? `Live data unavailable for ${query.trainNumber}`);
+      throw new LiveFeedUnavailableError(
+        obs.provenance.note ?? `Live data unavailable for ${query.trainNumber}`
+      );
+    }
+
+    const routeSnapshot = extractLiveRouteSnapshot(payload, query.trainNumber, query.travelDate);
+    if (routeSnapshot) {
+      saveLiveRouteSnapshot(routeSnapshot);
     }
 
     recentLiveCache.set(cacheKey, { observation: obs, cachedAtMs: Date.now() });
@@ -742,7 +762,7 @@ export async function fetchPnrLookup(
 
 export async function syncTripToBackend(trip: Trip): Promise<boolean> {
   if (!isRemoteApiConfigured()) return false;
-  const res = await fetch(`${API_BASE_URL}/trips`, {
+  const res = await fetch(buildBackendUrl('/api/trips'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(trip),
@@ -752,14 +772,14 @@ export async function syncTripToBackend(trip: Trip): Promise<boolean> {
 
 export async function fetchRemoteJourneyPack(tripId: string): Promise<OfflineJourneyPack | null> {
   if (!isRemoteApiConfigured()) return null;
-  const res = await fetch(`${API_BASE_URL}/trips/${encodeURIComponent(tripId)}/pack`);
+  const res = await fetch(buildBackendUrl(`/api/trips/${encodeURIComponent(tripId)}/pack`));
   if (!res.ok) return null;
   return parseJsonResponse<OfflineJourneyPack>(res, `Journey pack API for ${tripId}`);
 }
 
 export async function reconcilePendingMutation(mutation: PendingSyncMutation): Promise<boolean> {
   if (!isRemoteApiConfigured()) return true;
-  const res = await fetch(`${API_BASE_URL}/trips/${encodeURIComponent(mutation.tripId)}`, {
+  const res = await fetch(buildBackendUrl(`/api/trips/${encodeURIComponent(mutation.tripId)}`), {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

@@ -1,4 +1,4 @@
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { CellPollUpdate } from '../services/cellPolling';
 import { formatIstTime } from '../domain/time';
@@ -19,9 +19,32 @@ interface CellTowerFeedModalProps {
   updates: CellPollUpdate[];
   secondsUntilNextScan: number;
   isScanning: boolean;
+  permissionDenied?: boolean;
+  onRequestPermissions?: () => void;
   onScanNow: () => void;
   onOpenNativeDevPanel: () => void;
   onClose: () => void;
+}
+
+function formatRelativeAge(capturedAtIso: string, nowMs: number): string {
+  const ts = Date.parse(capturedAtIso);
+  if (!Number.isFinite(ts)) return 'Just now';
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (diffSec < 45) return 'Just now';
+  const mins = Math.min(5, Math.max(1, Math.round(diffSec / 60)));
+  return `${mins}m ago`;
+}
+
+function getRouteImpactLabel(item: CellPollUpdate): string {
+  if (item.resolvedStationCode) {
+    return item.resolvedStationName
+      ? `Matched: ${item.resolvedStationCode} (${item.resolvedStationName})`
+      : `Matched: ${item.resolvedStationCode}`;
+  }
+  if (item.routePositionUpdated || item.deltaFromLastLabel.startsWith('Tower handoff')) {
+    return 'Handoff detected — Route updated';
+  }
+  return 'No tower change — Route steady';
 }
 
 export function CellTowerFeedModal({
@@ -30,6 +53,8 @@ export function CellTowerFeedModal({
   updates,
   secondsUntilNextScan,
   isScanning,
+  permissionDenied = false,
+  onRequestPermissions,
   onScanNow,
   onOpenNativeDevPanel,
   onClose,
@@ -65,7 +90,7 @@ export function CellTowerFeedModal({
               <Text style={[styles.title, { color: palette.ink }]}>CELL TOWER FEED</Text>
               <BrutalBadge
                 palette={palette}
-                label={`NEXT SCAN ${secondsUntilNextScan}S`}
+                label={`NEXT UPDATE IN ${secondsUntilNextScan}S...`}
                 tone="info"
                 mono
               />
@@ -102,6 +127,39 @@ export function CellTowerFeedModal({
             />
           </View>
 
+          {permissionDenied && (
+            <View
+              style={[
+                styles.permBanner,
+                { backgroundColor: palette.amberSoft, borderColor: palette.border },
+              ]}
+            >
+              <Text style={styles.permBannerText}>
+                Location & Phone State permissions are required on Android for 1-minute cellular tower tracking.
+              </Text>
+              <View style={styles.actionRow}>
+                {onRequestPermissions && (
+                  <BrutalButton
+                    palette={palette}
+                    label="Grant Permissions"
+                    variant="primary"
+                    size="sm"
+                    onPress={onRequestPermissions}
+                    style={styles.flexBtn}
+                  />
+                )}
+                <BrutalButton
+                  palette={palette}
+                  label="Open Settings"
+                  variant="toolbar"
+                  size="sm"
+                  onPress={() => void Linking.openSettings()}
+                  style={styles.flexBtn}
+                />
+              </View>
+            </View>
+          )}
+
           <ScrollView
             style={styles.feedScroll}
             contentContainerStyle={styles.feedContent}
@@ -121,7 +179,10 @@ export function CellTowerFeedModal({
                 </Text>
               </View>
             ) : (
-              updates.map((item) => (
+              updates.map((item) => {
+                const ageLabel = formatRelativeAge(item.capturedAtIso, Date.now());
+                const impactLabel = getRouteImpactLabel(item);
+                return (
                 <View
                   key={item.id}
                   style={[
@@ -135,7 +196,7 @@ export function CellTowerFeedModal({
                 >
                   <View style={styles.itemTop}>
                     <Text style={[styles.itemTime, { color: palette.ink }]}>
-                      {formatIstTime(item.capturedAtIso)} IST
+                      {`${formatIstTime(item.capturedAtIso)} IST · ${ageLabel}`}
                     </Text>
                     <BrutalBadge
                       palette={palette}
@@ -152,19 +213,24 @@ export function CellTowerFeedModal({
                   </View>
 
                   <Text style={[styles.itemHeadline, { color: palette.ink }]}>
-                    {item.resolvedStationCode
-                      ? `${item.resolvedStationCode}${item.resolvedStationName ? ` — ${item.resolvedStationName}` : ''}`
-                      : item.cellId !== null
-                        ? `Tower ${item.mcc ?? '—'}/${item.mnc ?? '—'} · TAC ${item.tacOrLac ?? '—'} · CID ${item.cellId}`
-                        : item.deltaFromLastLabel}
+                    {impactLabel}
                   </Text>
 
                   <View style={styles.metaRow}>
                     <Text style={[styles.metaText, { color: palette.muted }]}>
-                      Signal: {item.signalDbm !== null ? `${item.signalDbm} dBm` : 'N/A'}
+                      MCC/MNC: {item.mcc ?? '—'}/{item.mnc ?? '—'}
                     </Text>
                     <Text style={[styles.metaText, { color: palette.muted }]}>
-                      Delta: {item.deltaFromLastLabel}
+                      TAC/LAC: {item.tacOrLac ?? '—'}
+                    </Text>
+                    <Text style={[styles.metaText, { color: palette.muted }]}>
+                      CID: {item.cellId ?? '—'}
+                    </Text>
+                    <Text style={[styles.metaText, { color: palette.muted }]}>
+                      Net: {item.radioType}
+                    </Text>
+                    <Text style={[styles.metaText, { color: palette.muted }]}>
+                      Signal: {item.signalDbm !== null ? `${item.signalDbm} dBm` : 'N/A'}
                     </Text>
                   </View>
 
@@ -172,7 +238,8 @@ export function CellTowerFeedModal({
                     <Text style={[styles.noteText, { color: palette.muted }]}>{item.note}</Text>
                   )}
                 </View>
-              ))
+                );
+              })
             )}
           </ScrollView>
         </View>
@@ -274,5 +341,16 @@ const styles = StyleSheet.create({
   },
   noteText: {
     ...typography.caption,
+  },
+  permBanner: {
+    borderWidth: borderWidths.control,
+    borderRadius: radius.sm,
+    padding: spacing.md,
+    gap: spacing.sm,
+  },
+  permBannerText: {
+    ...typography.bodyMedium,
+    fontSize: 12,
+    color: '#111111',
   },
 });

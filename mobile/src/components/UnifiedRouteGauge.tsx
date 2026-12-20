@@ -25,6 +25,7 @@ import type {
 } from '../domain/models';
 import {
   buildUnifiedRouteModel,
+  getSegmentColor,
   type RouteStopPoint,
   type SegmentStatus,
 } from '../domain/route-gauge';
@@ -58,15 +59,21 @@ interface UnifiedRouteGaugeProps {
   } | null;
 }
 
-const TRACK_SIDE_PAD = 74;
-const STOP_STEP_PX = 152;
-const LABEL_CARD_WIDTH = 124;
+const TRACK_SIDE_PAD = 84;
+const STOP_STEP_PX = 168;
+const LABEL_CARD_WIDTH = 136;
 
 function getSegmentFillColor(status: SegmentStatus, palette: NeoBrutalPalette): string {
   if (status === 'on_time') return palette.emerald;
   if (status === 'little_late') return palette.amber;
   if (status === 'very_late') return palette.crimson;
   return palette.surfaceMuted;
+}
+
+function getStopDelayText(stop: RouteStopPoint): string | null {
+  if (stop.liveDelayMinutes === null) return null;
+  if (stop.liveDelayMinutes <= 0) return 'On time';
+  return `${formatDurationMinutes(stop.liveDelayMinutes, { signed: true })} late`;
 }
 
 function getStopSummaryText(stop: RouteStopPoint): string {
@@ -133,10 +140,34 @@ export function UnifiedRouteGauge({
   const interchangeAllIdx = model.visibleStops.findIndex((s) => s.leg === 'interchange');
   const displayedStops = useMemo(() => {
     if (interchangeAllIdx === -1) return model.visibleStops;
-    return activeLeg === 'leg1'
-      ? model.visibleStops.slice(0, interchangeAllIdx + 1)
-      : model.visibleStops.slice(interchangeAllIdx);
-  }, [model.visibleStops, interchangeAllIdx, activeLeg]);
+    if (activeLeg === 'leg1') {
+      return model.visibleStops.slice(0, interchangeAllIdx + 1);
+    }
+    const interStop = model.visibleStops[interchangeAllIdx];
+    const nextLeg2Stop = model.visibleStops[interchangeAllIdx + 1];
+    const leg2HasOwnLive =
+      evaluation.leg2ObservationState !== 'unavailable' ||
+      (nextLeg2Stop !== undefined && nextLeg2Stop.liveDelayMinutes !== null);
+    const leg2InterDelay = leg2HasOwnLive
+      ? (leg2Observation?.delayMinutes ?? nextLeg2Stop?.liveDelayMinutes ?? null)
+      : null;
+    const leg2InterDepMs =
+      leg2InterDelay !== null && interStop.scheduledDepartureMs !== null
+        ? interStop.scheduledDepartureMs + leg2InterDelay * 60_000
+        : null;
+    const leg2StartStop: RouteStopPoint = {
+      ...interStop,
+      id: `${interStop.id}-leg2-start`,
+      roleLabel: 'Change station (Leg 2 departure)',
+      scheduledArrivalMs: null,
+      actualOrPredictedArrivalMs: null,
+      actualOrPredictedDepartureMs: leg2InterDepMs,
+      liveDelayMinutes: leg2InterDelay,
+      isPredicted: leg2InterDelay !== null,
+      dotStatus: getSegmentColor(leg2InterDelay),
+    };
+    return [leg2StartStop, ...model.visibleStops.slice(interchangeAllIdx + 1)];
+  }, [model.visibleStops, interchangeAllIdx, activeLeg, evaluation.leg2ObservationState, leg2Observation]);
 
   const displayedSegments = useMemo(() => {
     if (interchangeAllIdx === -1) return model.segments;
@@ -178,8 +209,8 @@ export function UnifiedRouteGauge({
       const stop = displayedStops[cellMatchedIdx];
       const nextStop = displayedStops[cellMatchedIdx + 1];
       return nextStop
-        ? `At ${stop.stationCode} → ${nextStop.stationCode} (Cell)`
-        : `At ${stop.stationCode} (Cell)`;
+        ? `Between ${stop.stationCode} & ${nextStop.stationCode} (Cell)`
+        : `TRAIN AT ${stop.stationCode} (Cell)`;
     }
     return model.positionLabel;
   }, [cellMatchedIdx, displayedStops, model.positionLabel]);
@@ -399,13 +430,64 @@ export function UnifiedRouteGauge({
         >
           {/* Fixed 200px 3-Zone Canvas: Top Labels (8..84) | Middle Track (88..112) | Bottom Labels (116..192) */}
           <View style={[styles.trackCanvas, { width: contentWidth }]} pointerEvents="box-none">
-            {/* 1. Top Label Zone (even-indexed stations only) */}
+            {/* 1. Top Label Zone (even = station + official time; odd = opposite actual time) */}
             <View style={styles.topLabelZone} pointerEvents="box-none">
               {displayedStops.map((stop, idx) => {
-                if (idx % 2 !== 0) return null;
                 const centerX =
                   stopCount > 1 ? TRACK_SIDE_PAD + (idx / (stopCount - 1)) * lineWidth : TRACK_SIDE_PAD;
+                if (idx % 2 !== 0) {
+                  const schedFallback = stop.scheduledArrivalMs ?? stop.scheduledDepartureMs;
+                  const liveMs =
+                    stop.actualOrPredictedArrivalMs ??
+                    stop.actualOrPredictedDepartureMs ??
+                    (schedFallback !== null && stop.liveDelayMinutes !== null
+                      ? schedFallback + stop.liveDelayMinutes * 60_000
+                      : null);
+                  const delayTxt = getStopDelayText(stop);
+                  if (liveMs === null && !delayTxt) return null;
+                  const isEst = stop.isPredicted || !model.positionConfirmed;
+                  return (
+                    <View
+                      key={`top-live-${stop.id}`}
+                      pointerEvents="none"
+                      style={[styles.topLabelSlot, { left: centerX - LABEL_CARD_WIDTH / 2 }]}
+                    >
+                      <View
+                        style={[
+                          styles.oppositePill,
+                          {
+                            backgroundColor: palette.surface,
+                            borderColor: palette.border,
+                            borderStyle: isEst ? 'dashed' : 'solid',
+                          },
+                        ]}
+                      >
+                        <Text numberOfLines={1} style={[styles.oppositeTime, { color: palette.ink }]}>
+                          {liveMs !== null
+                            ? `${isEst ? 'EST ~' : 'Live '}${formatMsIst(liveMs)}`
+                            : isEst
+                              ? 'EST'
+                              : 'Live'}
+                        </Text>
+                        {Boolean(delayTxt) && (
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              styles.oppositeDelay,
+                              { color: getSegmentFillColor(stop.dotStatus.status, palette) },
+                            ]}
+                          >
+                            {delayTxt}
+                          </Text>
+                        )}
+                      </View>
+                    </View>
+                  );
+                }
                 const isSelected = selectedStop?.id === stop.id;
+                const officialTime = formatMsIst(
+                  stop.scheduledArrivalMs ?? stop.scheduledDepartureMs
+                );
                 return (
                   <View
                     key={`top-${stop.id}`}
@@ -451,7 +533,7 @@ export function UnifiedRouteGauge({
                           { color: isSelected ? '#111111' : palette.muted },
                         ]}
                       >
-                        {getStopSummaryText(stop) || '—'}
+                        {officialTime ? `SCH ${officialTime}` : 'Pass'}
                         {stop.haltMinutes ? ` · ${stop.haltMinutes}m` : ''}
                       </Text>
                     </Pressable>
@@ -479,6 +561,8 @@ export function UnifiedRouteGauge({
               >
                 {displayedSegments.map((seg, segIdx) => {
                   const segColor = getSegmentFillColor(seg.colorInfo.status, palette);
+                  const isUpcomingByCell =
+                    cellMatchedIdx !== -1 ? segIdx >= cellMatchedIdx : seg.isUpcoming;
                   return (
                     <View
                       key={seg.id}
@@ -486,7 +570,7 @@ export function UnifiedRouteGauge({
                         styles.segmentBlock,
                         {
                           backgroundColor: segColor,
-                          opacity: seg.isUpcoming ? 0.78 : 1,
+                          opacity: isUpcomingByCell ? 0.78 : 1,
                           borderRightWidth: segIdx < displayedSegments.length - 1 ? 1.5 : 0,
                           borderRightColor: palette.border,
                         },
@@ -566,13 +650,64 @@ export function UnifiedRouteGauge({
               </Animated.View>
             </View>
 
-            {/* 3. Bottom Label Zone (odd-indexed stations only) */}
+            {/* 3. Bottom Label Zone (odd = station + official time; even = opposite actual time) */}
             <View style={styles.bottomLabelZone} pointerEvents="box-none">
               {displayedStops.map((stop, idx) => {
-                if (idx % 2 === 0) return null;
                 const centerX =
                   stopCount > 1 ? TRACK_SIDE_PAD + (idx / (stopCount - 1)) * lineWidth : TRACK_SIDE_PAD;
+                if (idx % 2 === 0) {
+                  const schedFallback = stop.scheduledArrivalMs ?? stop.scheduledDepartureMs;
+                  const liveMs =
+                    stop.actualOrPredictedArrivalMs ??
+                    stop.actualOrPredictedDepartureMs ??
+                    (schedFallback !== null && stop.liveDelayMinutes !== null
+                      ? schedFallback + stop.liveDelayMinutes * 60_000
+                      : null);
+                  const delayTxt = getStopDelayText(stop);
+                  if (liveMs === null && !delayTxt) return null;
+                  const isEst = stop.isPredicted || !model.positionConfirmed;
+                  return (
+                    <View
+                      key={`bot-live-${stop.id}`}
+                      pointerEvents="none"
+                      style={[styles.bottomLabelSlot, { left: centerX - LABEL_CARD_WIDTH / 2 }]}
+                    >
+                      <View
+                        style={[
+                          styles.oppositePill,
+                          {
+                            backgroundColor: palette.surface,
+                            borderColor: palette.border,
+                            borderStyle: isEst ? 'dashed' : 'solid',
+                          },
+                        ]}
+                      >
+                        <Text numberOfLines={1} style={[styles.oppositeTime, { color: palette.ink }]}>
+                          {liveMs !== null
+                            ? `${isEst ? 'EST ~' : 'Live '}${formatMsIst(liveMs)}`
+                            : isEst
+                              ? 'EST'
+                              : 'Live'}
+                        </Text>
+                        {Boolean(delayTxt) && (
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              styles.oppositeDelay,
+                              { color: getSegmentFillColor(stop.dotStatus.status, palette) },
+                            ]}
+                          >
+                            {delayTxt}
+                          </Text>
+                        )}
+                      </View>
+                    </View>
+                  );
+                }
                 const isSelected = selectedStop?.id === stop.id;
+                const officialTime = formatMsIst(
+                  stop.scheduledArrivalMs ?? stop.scheduledDepartureMs
+                );
                 return (
                   <View
                     key={`bot-${stop.id}`}
@@ -622,7 +757,7 @@ export function UnifiedRouteGauge({
                           { color: isSelected ? '#111111' : palette.muted },
                         ]}
                       >
-                        {getStopSummaryText(stop) || '—'}
+                        {officialTime ? `SCH ${officialTime}` : 'Pass'}
                         {stop.haltMinutes ? ` · ${stop.haltMinutes}m` : ''}
                       </Text>
                     </Pressable>
@@ -879,6 +1014,27 @@ const styles = StyleSheet.create({
   connectorTick: {
     width: 2,
     height: 10,
+  },
+  oppositePill: {
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderRadius: radius.sm,
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginVertical: 4,
+    maxWidth: LABEL_CARD_WIDTH,
+  },
+  oppositeTime: {
+    fontFamily: fonts.monoBold,
+    fontSize: 10,
+    fontVariant: ['tabular-nums'],
+  },
+  oppositeDelay: {
+    fontFamily: fonts.monoBold,
+    fontSize: 10,
+    fontVariant: ['tabular-nums'],
   },
   stopLabelCard: {
     width: LABEL_CARD_WIDTH,

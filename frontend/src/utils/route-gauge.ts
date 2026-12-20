@@ -29,6 +29,8 @@ export interface RouteStopPoint {
   actualOrPredictedDepartureMs: number | null;
   liveDelayMinutes: number | null;
   haltMinutes: number | null;
+  distanceKm?: number | null;
+  isPredicted?: boolean;
   platform?: string;
   dataState: DataState;
   sourceNote: string;
@@ -307,6 +309,8 @@ export function buildUnifiedRouteModel(params: {
       actualOrPredictedDepartureMs: actDepMs,
       liveDelayMinutes: liveDelay,
       haltMinutes,
+      distanceKm: liveMatch?.distanceKm ?? null,
+      isPredicted: false,
       platform: liveMatch?.platform ?? stop.platform,
       dataState,
       sourceNote:
@@ -384,6 +388,8 @@ export function buildUnifiedRouteModel(params: {
       interSchedArrMs !== null && interSchedDepMs !== null
         ? Math.max(0, Math.round((interSchedDepMs - interSchedArrMs) / 60_000))
         : null,
+    distanceKm: interLeg1LiveMatch?.distanceKm ?? null,
+    isPredicted: false,
     platform:
       interLeg1LiveMatch?.platform ??
       interLeg2LiveMatch?.platform ??
@@ -469,6 +475,8 @@ export function buildUnifiedRouteModel(params: {
       actualOrPredictedDepartureMs: actDepMs,
       liveDelayMinutes: liveDelay,
       haltMinutes,
+      distanceKm: liveMatch?.distanceKm ?? null,
+      isPredicted: false,
       platform: liveMatch?.platform ?? stop.platform,
       dataState,
       sourceNote:
@@ -482,6 +490,144 @@ export function buildUnifiedRouteModel(params: {
   }
 
   const hasFetchedApiStops = leg1LiveAvailable || leg2LiveAvailable;
+
+  // Project future/upcoming station arrival times & colors using observed vs scheduled speed ratio
+  const fullMatchedIdx = hasFetchedApiStops
+    ? points.reduce((acc, p, idx) => (p.isCurrentTrain ? idx : acc), -1)
+    : -1;
+
+  if (fullMatchedIdx !== -1 && fullMatchedIdx < points.length - 1) {
+    const activeLeg = points[fullMatchedIdx].leg === 'leg2' ? 'leg2' : 'leg1';
+    const legObsDelay =
+      activeLeg === 'leg2' ? leg2Observation?.delayMinutes : leg1Observation?.delayMinutes;
+    const anchorStop = points[fullMatchedIdx];
+    const currentDelayMin = anchorStop.liveDelayMinutes ?? legObsDelay ?? 0;
+
+    let passedDistKm = 0;
+    let passedActualMin = 0;
+    let passedSchedMin = 0;
+    for (let i = 1; i <= fullMatchedIdx; i += 1) {
+      const prev = points[i - 1];
+      const curr = points[i];
+      if (activeLeg === 'leg2' && prev.leg === 'leg1') continue;
+      if (
+        prev.distanceKm != null &&
+        curr.distanceKm != null &&
+        curr.distanceKm > prev.distanceKm
+      ) {
+        const pSched = prev.scheduledDepartureMs ?? prev.scheduledArrivalMs;
+        const cSched = curr.scheduledArrivalMs ?? curr.scheduledDepartureMs;
+        const pAct = prev.actualOrPredictedDepartureMs ?? prev.actualOrPredictedArrivalMs;
+        const cAct = curr.actualOrPredictedArrivalMs ?? curr.actualOrPredictedDepartureMs;
+        if (
+          pSched != null &&
+          cSched != null &&
+          cSched > pSched &&
+          pAct != null &&
+          cAct != null &&
+          cAct > pAct
+        ) {
+          passedDistKm += curr.distanceKm - prev.distanceKm;
+          passedSchedMin += (cSched - pSched) / 60_000;
+          passedActualMin += (cAct - pAct) / 60_000;
+        }
+      }
+    }
+
+    const speedRatio =
+      passedDistKm > 0 && passedSchedMin > 0 && passedActualMin > 0
+        ? Math.max(0.65, Math.min(1.35, passedActualMin / passedSchedMin))
+        : 1;
+
+    for (let i = fullMatchedIdx + 1; i < points.length; i += 1) {
+      const prev = points[i - 1];
+      const curr = points[i];
+      if (activeLeg === 'leg1' && curr.leg === 'leg2') break;
+      if (curr.actualOrPredictedArrivalMs !== null && curr.liveDelayMinutes !== null) continue;
+
+      const currSchedArr = curr.scheduledArrivalMs ?? curr.scheduledDepartureMs;
+      const prevSchedDep = prev.scheduledDepartureMs ?? prev.scheduledArrivalMs;
+      if (currSchedArr === null) continue;
+
+      let projArrMs: number;
+      if (
+        prev.distanceKm != null &&
+        curr.distanceKm != null &&
+        curr.distanceKm > prev.distanceKm &&
+        prevSchedDep != null &&
+        currSchedArr > prevSchedDep
+      ) {
+        const schedSegMin = (currSchedArr - prevSchedDep) / 60_000;
+        const projSegMin = schedSegMin * speedRatio;
+        const prevEffDep =
+          prev.actualOrPredictedDepartureMs ??
+          prev.actualOrPredictedArrivalMs ??
+          prevSchedDep;
+        projArrMs = prevEffDep + projSegMin * 60_000;
+      } else {
+        projArrMs = currSchedArr + currentDelayMin * 60_000;
+      }
+
+      const projDelayMin = Math.round((projArrMs - currSchedArr) / 60_000);
+      curr.actualOrPredictedArrivalMs = projArrMs;
+      if (curr.haltMinutes !== null && curr.scheduledDepartureMs !== null) {
+        curr.actualOrPredictedDepartureMs = projArrMs + curr.haltMinutes * 60_000;
+      }
+      curr.liveDelayMinutes = projDelayMin;
+      curr.isPredicted = true;
+      curr.dotStatus = getSegmentColor(projDelayMin);
+    }
+  }
+
+  // Ensure any stop with a known liveDelayMinutes also has a computed clock time
+  for (const stop of points) {
+    if (stop.liveDelayMinutes !== null) {
+      if (stop.actualOrPredictedArrivalMs === null && stop.scheduledArrivalMs !== null) {
+        stop.actualOrPredictedArrivalMs = stop.scheduledArrivalMs + stop.liveDelayMinutes * 60_000;
+      }
+      if (stop.actualOrPredictedDepartureMs === null && stop.scheduledDepartureMs !== null) {
+        stop.actualOrPredictedDepartureMs =
+          stop.scheduledDepartureMs + stop.liveDelayMinutes * 60_000;
+      }
+    }
+  }
+
+  // Fallback: propagate known anchor delay (from leg observation or any anchor stop like CNB)
+  // to every remaining stop on that leg that lacks explicit live timestamps
+  const leg1AnchorStopDelay =
+    points.find(
+      (p) => (p.leg === 'leg1' || p.leg === 'interchange') && p.liveDelayMinutes !== null
+    )?.liveDelayMinutes ?? null;
+  const leg2AnchorStopDelay =
+    points.find((p) => p.leg === 'leg2' && p.liveDelayMinutes !== null)?.liveDelayMinutes ?? null;
+
+  const leg1KnownDelay = leg1LiveAvailable
+    ? (leg1Observation?.delayMinutes ?? leg1AnchorStopDelay)
+    : leg1AnchorStopDelay;
+  const leg2KnownDelay = leg2LiveAvailable
+    ? (leg2Observation?.delayMinutes ?? leg2AnchorStopDelay)
+    : leg2AnchorStopDelay;
+
+  for (let i = 0; i < points.length; i += 1) {
+    const curr = points[i];
+    const knownDelay = curr.leg === 'leg2' ? leg2KnownDelay : leg1KnownDelay;
+    if (knownDelay === null) continue;
+    if (curr.actualOrPredictedArrivalMs !== null && curr.liveDelayMinutes !== null) continue;
+
+    const currSched = curr.scheduledArrivalMs ?? curr.scheduledDepartureMs;
+    if (currSched !== null && curr.actualOrPredictedArrivalMs === null) {
+      curr.actualOrPredictedArrivalMs = currSched + knownDelay * 60_000;
+    }
+    if (curr.scheduledDepartureMs !== null && curr.actualOrPredictedDepartureMs === null) {
+      curr.actualOrPredictedDepartureMs = curr.scheduledDepartureMs + knownDelay * 60_000;
+    }
+    if (curr.liveDelayMinutes === null) {
+      curr.liveDelayMinutes = knownDelay;
+    }
+    curr.isPredicted = true;
+    curr.dotStatus = getSegmentColor(curr.liveDelayMinutes);
+  }
+
   const interPoint = points.find((p) => p.leg === 'interchange');
   const endpointStops =
     points.length >= 2
@@ -546,7 +692,10 @@ export function buildUnifiedRouteModel(params: {
   for (let i = 1; i < visibleStops.length; i += 1) {
     const prev = visibleStops[i - 1];
     const curr = visibleStops[i];
-    const extraMinutes = computeSegmentExtraMinutes(prev, curr);
+    const extraMinutes =
+      curr.liveDelayMinutes !== null || prev.liveDelayMinutes !== null
+        ? Math.max(prev.liveDelayMinutes ?? 0, curr.liveDelayMinutes ?? 0)
+        : null;
     const colorInfo = getSegmentColor(extraMinutes);
     const isUpcoming =
       matchedIndex === -1

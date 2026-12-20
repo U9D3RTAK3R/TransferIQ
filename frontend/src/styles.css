@@ -1036,14 +1036,14 @@ button.route-stops-toggle {
 }
 
 .route-gauge-inner {
-  padding: 10px 62px;
+  padding: 12px 88px;
   box-sizing: border-box;
 }
 
 .route-labels-band {
   position: relative;
   width: 100%;
-  height: 60px;
+  height: 68px;
 }
 
 .route-labels-band.is-top {
@@ -1057,9 +1057,11 @@ button.route-stops-toggle {
 button.route-stop-label {
   position: absolute;
   top: 0;
-  width: 114px;
-  min-height: 54px;
-  padding: 4px 6px;
+  min-width: 146px;
+  width: auto;
+  max-width: 176px;
+  min-height: 58px;
+  padding: 4px 8px;
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
@@ -1127,13 +1129,81 @@ button.route-stop-label.is-selected {
 }
 
 .route-stop-time {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 0.68rem;
   font-weight: 600;
+}
+
+.route-stop-delay {
+  margin-top: 2px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1.5px solid var(--nb-ink);
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  font-weight: 700;
+  color: #111111;
+}
+
+.route-stop-delay.dot-on_time {
+  background: var(--nb-emerald);
+}
+
+.route-stop-delay.dot-little_late {
+  background: var(--nb-amber);
+}
+
+.route-stop-delay.dot-very_late {
+  background: var(--nb-crimson);
+  color: #ffffff;
+}
+
+.route-opposite-pill {
+  position: absolute;
+  transform: translateX(-50%);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 2px 6px;
+  border: 1.5px solid var(--nb-ink);
+  border-radius: 5px;
+  background: var(--nb-surface);
+  z-index: 2;
+  pointer-events: none;
+}
+
+.route-opposite-pill.is-predicted {
+  border-style: dashed;
+}
+
+.route-opposite-pill.dot-on_time {
+  background: #dcfce7;
+}
+
+.route-opposite-pill.dot-little_late {
+  background: #fef3c7;
+}
+
+.route-opposite-pill.dot-very_late {
+  background: #fecaca;
+}
+
+.route-opposite-pill.is-top {
+  bottom: 4px;
+}
+
+.route-opposite-pill.is-bottom {
+  top: 4px;
+}
+
+.route-opposite-time {
+  font-family: var(--font-mono);
+  font-size: 0.63rem;
+  font-weight: 700;
+  color: #111111;
+  white-space: nowrap;
 }
 
 .route-track-stage {
@@ -1556,8 +1626,12 @@ button.station-detail-close {
   border-top: 0;
 }
 
-.group-legend {
-  display: block;
+.group-legend,
+.group-legend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding-bottom: 4px;
   margin-bottom: var(--space-3);
   color: var(--nb-muted);
@@ -1567,6 +1641,12 @@ button.station-detail-close {
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
+}
+
+.btn-compact {
+  min-height: 28px;
+  padding: 2px 10px;
+  font-size: 0.72rem;
 }
 
 label,

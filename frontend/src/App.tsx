@@ -1241,6 +1241,14 @@ export function App() {
       /^([01]\d|2[0-3]):[0-5]\d$/.test(leg2DepartureTime)
   );
 
+  const [committedSearchKey, setCommittedSearchKey] = useState('');
+  const currentSearchKey = areAllTrainIdentitiesReady
+    ? `${origin}|${interchange}|${destination}|${travelDate}|${leg1TrainNo}|${leg2TrainNo}|${leg1DepartureTime}|${leg2DepartureTime}`
+    : '';
+  const isSearchCommitted = Boolean(
+    areAllTrainIdentitiesReady && committedSearchKey === currentSearchKey
+  );
+
   const nowIso = useMemo(() => new Date(nowTickMs).toISOString(), [nowTickMs]);
 
   // Listen to browser online/offline transitions and silently re-fetch on reconnect
@@ -1271,9 +1279,9 @@ export function App() {
     };
   }, []);
 
-  // Fetch live Leg 1 + Leg 2 train observations sequentially only after all train identities are entered
+  // Fetch live Leg 1 + Leg 2 train observations ONLY on manual Search / Reload click
   useEffect(() => {
-    if (!areAllTrainIdentitiesReady) {
+    if (!areAllTrainIdentitiesReady || liveRefreshTick === 0) {
       setIsFetchingLive(false);
       return;
     }
@@ -1433,22 +1441,13 @@ export function App() {
       }
     };
 
-    initialTimer = window.setTimeout(() => {
-      void runFetch();
-    }, 150);
-
-    const pollMs = Math.max(30, liveConfig.pollIntervalSeconds) * 1000;
-    pollTimer = window.setInterval(() => {
-      void runFetch();
-    }, pollMs);
+    void runFetch();
 
     return () => {
       cancelled = true;
-      if (initialTimer !== undefined) window.clearTimeout(initialTimer);
-      if (pollTimer !== undefined) window.clearInterval(pollTimer);
       controller.abort();
     };
-  }, [areAllTrainIdentitiesReady, isBrowserOffline, liveConfig, leg1TrainNo, leg2TrainNo, travelDate, l1EffectiveDateStr, l2EffectiveDateStr, liveRefreshTick]);
+  }, [liveRefreshTick]);
 
   // Sync updated trip preferences to AWS backend when configured
   // Trip sync is consolidated through createServerTrip (POST /api/trips) below.
@@ -1840,12 +1839,29 @@ export function App() {
     setLeg2TrainNo(nextTrain);
   };
 
+  const handleSelectFallbackAsLeg2 = (nextTrain: string) => {
+    setLeg2TrainNo(nextTrain);
+    const sched =
+      staticFallbackSchedules.find((s) => s.trainNumber === nextTrain) ?? null;
+    const depTime =
+      sched?.stops.find((s) => s.stationCode === interchange)?.scheduledDeparture ??
+      leg2DepartureTime;
+    const nextKey = `${origin}|${interchange}|${destination}|${travelDate}|${leg1TrainNo}|${nextTrain}|${leg1DepartureTime}|${depTime}`;
+    setCommittedSearchKey(nextKey);
+    triggerTrainReloadEvaluation();
+  };
+
   const handleReloadLive = () => {
     if (!trip || !areAllTrainIdentitiesReady || isFetchingLive) return;
+    if (isLeg1AfterLeg2) {
+      return;
+    }
+    setCommittedSearchKey(currentSearchKey);
     triggerTrainReloadEvaluation();
   };
 
   const handleClearRoute = () => {
+    setCommittedSearchKey('');
     try {
       localStorage.removeItem('transferiq:last_pack_v2');
       localStorage.removeItem('transferiq:last_celebrated_key');
@@ -2227,10 +2243,10 @@ export function App() {
           ? { className: 'badge state-unavailable', label: 'In-app only' }
           : { className: 'badge state-unavailable', label: 'In-app only' };
 
-  // Sync active trip to backend-recover API (POST /api/trips)
+  // Sync active trip to backend API (POST /trips) ONLY after Search is committed
   useEffect(() => {
-    if (!trip || !areAllTrainIdentitiesReady || isBrowserOffline || serverHealthy !== true) {
-      if (!trip) setServerPack(null);
+    if (!isSearchCommitted || !trip || !areAllTrainIdentitiesReady || isLeg1AfterLeg2 || isBrowserOffline || serverHealthy !== true) {
+      if (!trip || !isSearchCommitted) setServerPack(null);
       return;
     }
     const syncKey = `${trip.tripId}#${trip.leg1.scheduledDepartureIso}#${trip.leg2.scheduledDepartureIso}#${trip.leg1.trainNumber}#${trip.leg2.trainNumber}`;
@@ -2264,7 +2280,7 @@ export function App() {
       .catch((err) => {
         console.error('[TransferIQ] Backend trip sync error:', err);
       });
-  }, [trip, isLeg1AfterLeg2, areAllTrainIdentitiesReady, isBrowserOffline, serverHealthy, dynamicPolicy?.transferMinutes, dynamicPolicy?.thresholdMinutes]);
+  }, [isSearchCommitted, trip, isLeg1AfterLeg2, areAllTrainIdentitiesReady, isBrowserOffline, serverHealthy, dynamicPolicy?.transferMinutes, dynamicPolicy?.thresholdMinutes]);
 
   // Sync preferences when dynamicPolicy changes on an active server trip
   useEffect(() => {
@@ -3128,7 +3144,18 @@ export function App() {
             </div>
 
             <div className="field-group">
-              <div className="group-legend">2. Trains and times</div>
+              <div className="group-legend-row">
+                <span>2. Trains and times</span>
+                <button
+                  type="button"
+                  className="btn-toolbar btn-compact"
+                  disabled={!areAllTrainIdentitiesReady || isFetchingLive}
+                  aria-label="Search live train status"
+                  onClick={handleReloadLive}
+                >
+                  {isFetchingLive ? 'Searching…' : 'Search'}
+                </button>
+              </div>
               <div className="field-grid">
                 <SearchableCombobox
                   id="leg1-train"
@@ -3300,7 +3327,7 @@ export function App() {
                             <button
                               type="button"
                               className={isConnectionThreatened ? 'btn-primary' : 'btn-secondary'}
-                              onClick={() => handleLeg2TrainChange(fb.trainNumber)}
+                              onClick={() => handleSelectFallbackAsLeg2(fb.trainNumber)}
                             >
                               Make this my second train
                             </button>
@@ -3342,7 +3369,7 @@ export function App() {
         <section className={`card card-hero ${toneClass}`} aria-labelledby="risk-panel-heading">
           <div className="ticket-top-strip">
             <h2 id="risk-panel-heading">Will you make your connection?</h2>
-            {trip && activeEval && hasLiveForTrip ? (
+            {trip && isSearchCommitted && activeEval && hasLiveForTrip ? (
               <div className="controls-row">
                 {isSlightlyUncertain ? (
                   <span className="badge badge-warning">Slight delay — check connection</span>
@@ -3395,7 +3422,7 @@ export function App() {
                   <span>{isFetchingLive ? 'Reloading…' : 'Reload'}</span>
                 </button>
               </div>
-            ) : trip ? (
+            ) : trip && isSearchCommitted ? (
               <div className="controls-row">
                 <span className="badge state-unavailable">
                   {!areAllTrainIdentitiesReady
@@ -3439,12 +3466,14 @@ export function App() {
           <div className="ticket-perforation" aria-hidden="true" />
 
           <div className="ticket-hero-body">
-            {!trip ? (
+            {!trip || !isSearchCommitted ? (
               <div className="empty-state" aria-live="polite">
                 <p>
                   {isLoadingCatalog || isLoadingShards
                     ? 'Loading stations and train times…'
-                    : 'No trip selected yet. Enter your start station, change station, destination, and both trains in Plan your trip above.'}
+                    : trip && areAllTrainIdentitiesReady
+                      ? 'Ready to check. Click Search in 2. Trains and times above to fetch live status.'
+                      : 'No trip selected yet. Enter your start station, change station, destination, and both trains in Plan your trip above.'}
                 </p>
               </div>
             ) : !activeEval ? (

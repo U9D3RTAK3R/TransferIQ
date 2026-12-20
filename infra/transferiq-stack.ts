@@ -3,8 +3,6 @@ import { fileURLToPath } from 'node:url';
 import * as cdk from 'aws-cdk-lib';
 import * as apigwv2 from 'aws-cdk-lib/aws-apigatewayv2';
 import * as apigwv2Integrations from 'aws-cdk-lib/aws-apigatewayv2-integrations';
-import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
-import * as cloudfrontOrigins from 'aws-cdk-lib/aws-cloudfront-origins';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as events from 'aws-cdk-lib/aws-events';
@@ -12,7 +10,6 @@ import * as targets from 'aws-cdk-lib/aws-events-targets';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as lambdaEventSources from 'aws-cdk-lib/aws-lambda-event-sources';
-import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
@@ -68,24 +65,7 @@ export class TransferIqStack extends cdk.Stack {
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
-    // 2. Static Timetable & PWA Bucket + CloudFront
-    const staticAssetsBucket = new s3.Bucket(this, 'TransferIqStaticAssetsBucket', {
-      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
-      enforceSSL: true,
-      versioned: true,
-      removalPolicy: cdk.RemovalPolicy.DESTROY,
-      autoDeleteObjects: true,
-    });
-
-    const distribution = new cloudfront.Distribution(this, 'TransferIqCdn', {
-      defaultBehavior: {
-        origin: cloudfrontOrigins.S3BucketOrigin.withOriginAccessControl(staticAssetsBucket),
-        viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-      },
-      defaultRootObject: 'index.html',
-    });
-
-    // 3. SNS Alerts Topic
+    // 2. SNS Alerts Topic
     const alertsTopic = new sns.Topic(this, 'ConnectionAlertsTopic', {
       displayName: 'TransferIQ Fog Mode Connection Alerts',
     });
@@ -107,6 +87,15 @@ export class TransferIqStack extends cdk.Stack {
       },
     });
 
+    const liveFeedEnv = {
+      TRAIN_FEED_PROVIDER: process.env.TRAIN_FEED_PROVIDER ?? 'demo',
+      LIVE_TRAIN_API_URL: process.env.LIVE_TRAIN_API_URL ?? '',
+      LIVE_TRAIN_API_KEY: process.env.LIVE_TRAIN_API_KEY ?? '',
+      LIVE_TRAIN_AUTH_MODE: process.env.LIVE_TRAIN_AUTH_MODE ?? 'x-api-key',
+      LIVE_TRAIN_PROVIDER_NAME: process.env.LIVE_TRAIN_PROVIDER_NAME ?? 'irctc_dev',
+      LIVE_TRAIN_DATE_PARAM: process.env.LIVE_TRAIN_DATE_PARAM ?? 'date',
+    };
+
     // 5. Lambda Functions (with X-Ray tracing enabled)
     const ingestionLambda = new lambda.Function(this, 'IngestionLambda', {
       runtime: lambda.Runtime.NODEJS_22_X,
@@ -117,7 +106,7 @@ export class TransferIqStack extends cdk.Stack {
       environment: {
         OBSERVATIONS_TABLE_NAME: observationsTable.tableName,
         EVENT_BUS_NAME: eventBus.eventBusName,
-        TRAIN_FEED_PROVIDER: 'demo',
+        ...liveFeedEnv,
       },
     });
     observationsTable.grantReadWriteData(ingestionLambda);
@@ -238,7 +227,7 @@ export class TransferIqStack extends cdk.Stack {
         TRIP_CONTACTS_TABLE_NAME: tripContactsTable.tableName,
         ALERT_DEDUP_TABLE_NAME: alertDedupTable.tableName,
         EVENT_BUS_NAME: eventBus.eventBusName,
-        TRAIN_FEED_PROVIDER: 'demo',
+        ...liveFeedEnv,
       },
     });
     observationsTable.grantReadWriteData(apiLambda);
@@ -265,6 +254,16 @@ export class TransferIqStack extends cdk.Stack {
       'TripApiIntegration',
       apiLambda
     );
+    httpApi.addRoutes({
+      path: '/health',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: apiIntegration,
+    });
+    httpApi.addRoutes({
+      path: '/api/health',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: apiIntegration,
+    });
     httpApi.addRoutes({
       path: '/trains/status',
       methods: [apigwv2.HttpMethod.GET],
@@ -336,7 +335,5 @@ export class TransferIqStack extends cdk.Stack {
     // Stack Outputs
     new cdk.CfnOutput(this, 'HttpApiUrl', { value: httpApi.apiEndpoint });
     new cdk.CfnOutput(this, 'AlertsTopicArn', { value: alertsTopic.topicArn });
-    new cdk.CfnOutput(this, 'CdnDomainName', { value: distribution.distributionDomainName });
-    new cdk.CfnOutput(this, 'StaticBucketName', { value: staticAssetsBucket.bucketName });
   }
 }

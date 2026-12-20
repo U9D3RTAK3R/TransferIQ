@@ -19,8 +19,10 @@ import {
 
 export interface InlineDropdownOption {
   code: string;
+  name?: string;
   title?: string;
   label?: string;
+  keywords?: string;
   subtitle?: string;
 }
 
@@ -31,6 +33,7 @@ interface InlineDropdownFieldProps {
   options: InlineDropdownOption[];
   selectedCode: string;
   isOpen: boolean;
+  isLoading?: boolean;
   searchable?: boolean;
   searchPlaceholder?: string;
   emptyMessage?: string;
@@ -40,11 +43,19 @@ interface InlineDropdownFieldProps {
   onToggle: () => void;
   onSelect: (code: string) => void;
   onClose: () => void;
+  onSearchChange?: (query: string) => void;
 }
 
-const ROW_HEIGHT = 52;
+const ROW_HEIGHT = 54;
 const VISIBLE_ROWS = 4;
 const LIST_MAX_HEIGHT = ROW_HEIGHT * VISIBLE_ROWS;
+
+function normalizeSearchText(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
 
 export function InlineDropdownField({
   label,
@@ -53,6 +64,7 @@ export function InlineDropdownField({
   options,
   selectedCode,
   isOpen,
+  isLoading = false,
   searchable = false,
   searchPlaceholder = 'Search code or name…',
   emptyMessage = 'No matching options.',
@@ -62,27 +74,47 @@ export function InlineDropdownField({
   onToggle,
   onSelect,
   onClose,
+  onSearchChange,
 }: InlineDropdownFieldProps) {
   const [query, setQuery] = useState('');
   const hasVal = valueText.trim().length > 0;
 
   const filteredOptions = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return options;
-    const prefix: InlineDropdownOption[] = [];
-    const sub: InlineDropdownOption[] = [];
+    const qRaw = query.trim().toLowerCase();
+    const qNorm = normalizeSearchText(query);
+    if (!qRaw && !qNorm) return options;
+
+    const codePrefix: InlineDropdownOption[] = [];
+    const nameStartsWith: InlineDropdownOption[] = [];
+    const nameContains: InlineDropdownOption[] = [];
+
     for (const opt of options) {
       const codeLow = opt.code.toLowerCase();
-      const titleLow = (opt.title ?? opt.label ?? '').toLowerCase();
+      const rawName = opt.title ?? opt.name ?? opt.label ?? '';
+      const nameLow = rawName.toLowerCase();
+      const nameNorm = normalizeSearchText(rawName);
+      const kwNorm = normalizeSearchText(opt.keywords ?? '');
       const subLow = (opt.subtitle ?? '').toLowerCase();
-      if (codeLow.startsWith(q) || titleLow.startsWith(q)) {
-        prefix.push(opt);
-      } else if (codeLow.includes(q) || titleLow.includes(q) || subLow.includes(q)) {
-        sub.push(opt);
+
+      if (codeLow === qRaw || codeLow.startsWith(qRaw)) {
+        codePrefix.push(opt);
+      } else if (
+        nameLow.startsWith(qRaw) ||
+        nameNorm.startsWith(qNorm) ||
+        nameNorm.split(' ').some((w) => w.startsWith(qNorm))
+      ) {
+        nameStartsWith.push(opt);
+      } else if (
+        codeLow.includes(qRaw) ||
+        nameLow.includes(qRaw) ||
+        (qNorm.length > 0 && (nameNorm.includes(qNorm) || kwNorm.includes(qNorm))) ||
+        subLow.includes(qRaw)
+      ) {
+        nameContains.push(opt);
       }
-      if (prefix.length + sub.length >= 120) break;
     }
-    return [...prefix, ...sub];
+
+    return [...codePrefix, ...nameStartsWith, ...nameContains].slice(0, 120);
   }, [options, query]);
 
   return (
@@ -146,7 +178,10 @@ export function InlineDropdownField({
             >
               <TextInput
                 value={query}
-                onChangeText={setQuery}
+                onChangeText={(txt) => {
+                  setQuery(txt);
+                  onSearchChange?.(txt);
+                }}
                 placeholder={searchPlaceholder}
                 placeholderTextColor={palette.muted}
                 autoCapitalize="characters"
@@ -157,12 +192,28 @@ export function InlineDropdownField({
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="Clear search"
-                  onPress={() => setQuery('')}
+                  onPress={() => {
+                    setQuery('');
+                    onSearchChange?.('');
+                  }}
                   style={styles.clearBtn}
                 >
                   <Text style={[styles.clearBtnText, { color: palette.ink }]}>✕</Text>
                 </Pressable>
               )}
+            </View>
+          )}
+
+          {isLoading && (
+            <View
+              style={[
+                styles.loadingRow,
+                { backgroundColor: palette.surfaceTint, borderBottomColor: palette.border },
+              ]}
+            >
+              <Text style={[styles.loadingText, { color: palette.muted }]}>
+                Fetching latest from backend…
+              </Text>
             </View>
           )}
 
@@ -193,6 +244,7 @@ export function InlineDropdownField({
                     accessibilityState={{ selected: isSelected }}
                     onPress={() => {
                       setQuery('');
+                      onSearchChange?.('');
                       onSelect(item.code);
                       onClose();
                     }}
@@ -212,33 +264,27 @@ export function InlineDropdownField({
                       <Text
                         numberOfLines={1}
                         style={[
-                          styles.optionCode,
+                          styles.optionTitleLine,
                           { color: isSelected ? palette.amberInk : palette.ink },
                         ]}
                       >
-                        {item.code}
+                        <Text style={styles.optionCode}>{item.code}</Text>
+                        {(item.title ?? item.name ?? item.label)
+                          ? ` — ${item.title ?? item.name ?? item.label}`
+                          : ''}
                       </Text>
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.optionTitle,
-                          { color: isSelected ? palette.amberInk : palette.muted },
-                        ]}
-                      >
-                        {item.title ?? item.label ?? ''}
-                      </Text>
+                      {Boolean(item.subtitle) && (
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.optionSub,
+                            { color: isSelected ? palette.amberInk : palette.muted },
+                          ]}
+                        >
+                          {item.subtitle}
+                        </Text>
+                      )}
                     </View>
-                    {Boolean(item.subtitle) && (
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.optionSub,
-                          { color: isSelected ? palette.amberInk : palette.muted },
-                        ]}
-                      >
-                        {item.subtitle}
-                      </Text>
-                    )}
                   </Pressable>
                 );
               }}
@@ -340,11 +386,15 @@ const styles = StyleSheet.create({
   },
   optionLeft: {
     flex: 1,
-    gap: 1,
+    gap: 2,
+  },
+  optionTitleLine: {
+    fontFamily: fonts.sansMedium,
+    fontSize: 13,
   },
   optionCode: {
     ...typography.monoBold,
-    fontSize: 12,
+    fontSize: 13,
   },
   optionTitle: {
     ...typography.caption,
@@ -353,5 +403,14 @@ const styles = StyleSheet.create({
   optionSub: {
     ...typography.mono,
     fontSize: 10,
+  },
+  loadingRow: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+  },
+  loadingText: {
+    ...typography.mono,
+    fontSize: 11,
   },
 });

@@ -34,6 +34,10 @@ export interface TrainObservation {
   trainNumber: string;
   travelDate: string; // YYYY-MM-DD
   currentStationCode?: string;
+  currentLocation?: string;
+  locationStatus?: string;
+  totalDistanceKm?: number;
+  stops?: unknown[];
   delayMinutes: number;
   provenance: Provenance;
   ttlEpochSeconds?: number;

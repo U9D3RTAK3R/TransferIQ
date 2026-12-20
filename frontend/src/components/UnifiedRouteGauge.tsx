@@ -10,6 +10,7 @@ import {
 import type { LiveTrainRouteSnapshot } from '../api/client';
 import {
   buildUnifiedRouteModel,
+  getSegmentColor,
   type RouteSegment,
   type RouteStopPoint,
 } from '../utils/route-gauge';
@@ -39,6 +40,12 @@ function formatMsIst(ms: number | null): string {
   return `${hh}:${mm} IST, ${dd} ${mon}`;
 }
 
+function formatStopDelayText(stop: RouteStopPoint): string | null {
+  if (stop.liveDelayMinutes === null) return null;
+  if (stop.liveDelayMinutes <= 0) return 'On time';
+  return `${formatDurationMinutes(stop.liveDelayMinutes, { signed: true })} late`;
+}
+
 function formatShortTime(ms: number | null): string {
   if (ms === null) return '';
   const ist = new Date(ms + 330 * 60_000);
@@ -46,7 +53,7 @@ function formatShortTime(ms: number | null): string {
   const mm = String(ist.getUTCMinutes()).padStart(2, '0');
   const dd = String(ist.getUTCDate()).padStart(2, '0');
   const mon = SHORT_MONTHS[ist.getUTCMonth()] ?? '';
-  return `${hh}:${mm}, ${dd} ${mon}`;
+  return `${hh}:${mm} · ${dd} ${mon}`;
 }
 
 interface LegTrackProps {
@@ -80,7 +87,7 @@ function LegRouteTrack({
   const [maxScrollPx, setMaxScrollPx] = useState(0);
 
   const stopCount = stops.length;
-  const minTrackWidthPx = Math.max(320, Math.max(1, stopCount - 1) * 136 + 124);
+  const minTrackWidthPx = Math.max(320, Math.max(1, stopCount - 1) * 184 + 176);
   const canScrollHorizontally = maxScrollPx > 4;
 
   useEffect(() => {
@@ -145,17 +152,51 @@ function LegRouteTrack({
           className="route-gauge-inner"
           style={{ minWidth: stopCount > 3 ? `${minTrackWidthPx}px` : '100%' }}
         >
-          {/* Top Alternating Station Labels (even indices) */}
+          {/* Top Alternating Station Labels (even = station + official time; odd = opposite actual time) */}
           <div className="route-labels-band is-top">
             {stops.map((stop, idx) => {
-              if (idx % 2 !== 0) return null;
               const pct = stopCount > 1 ? (idx / (stopCount - 1)) * 100 : 0;
-              const isSelected = selectedStopId === stop.id;
-              const timeDisplay = formatShortTime(
-                stop.actualOrPredictedArrivalMs ??
+              if (idx % 2 !== 0) {
+                const schedFallback = stop.scheduledArrivalMs ?? stop.scheduledDepartureMs;
+                const liveMs =
+                  stop.actualOrPredictedArrivalMs ??
                   stop.actualOrPredictedDepartureMs ??
-                  stop.scheduledArrivalMs ??
-                  stop.scheduledDepartureMs
+                  (schedFallback !== null && stop.liveDelayMinutes !== null
+                    ? schedFallback + stop.liveDelayMinutes * 60_000
+                    : null);
+                const delayTxt = formatStopDelayText(stop);
+                if (liveMs === null && !delayTxt) return null;
+                return (
+                  <div
+                    key={`top-live-${stop.id}`}
+                    className={[
+                      'route-opposite-pill',
+                      'is-top',
+                      `dot-${stop.dotStatus.status}`,
+                      stop.isPredicted ? 'is-predicted' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    style={{ left: `${pct}%` }}
+                  >
+                    <span className="route-opposite-time tabular-nums">
+                      {liveMs !== null
+                        ? `${stop.isPredicted || !positionConfirmed ? 'EST ~' : 'Live '}${formatShortTime(liveMs)}`
+                        : stop.isPredicted || !positionConfirmed
+                          ? 'EST'
+                          : 'Live'}
+                    </span>
+                    {delayTxt && (
+                      <span className={`route-stop-delay dot-${stop.dotStatus.status} tabular-nums`}>
+                        {delayTxt}
+                      </span>
+                    )}
+                  </div>
+                );
+              }
+              const isSelected = selectedStopId === stop.id;
+              const officialTime = formatShortTime(
+                stop.scheduledArrivalMs ?? stop.scheduledDepartureMs
               );
               return (
                 <button
@@ -178,7 +219,7 @@ function LegRouteTrack({
                   </span>
                   <span className="route-stop-name">{stop.stationName}</span>
                   <span className="route-stop-time tabular-nums">
-                    {timeDisplay}
+                    {officialTime ? `SCH ${officialTime}` : 'Pass'}
                     {stop.haltMinutes ? ` · ${stop.haltMinutes}m` : ''}
                     {stop.platform ? ` · Platform ${stop.platform}` : ''}
                   </span>
@@ -256,17 +297,51 @@ function LegRouteTrack({
             )}
           </div>
 
-          {/* Bottom Alternating Station Labels (odd indices) */}
+          {/* Bottom Alternating Station Labels (odd = station + official time; even = opposite actual time) */}
           <div className="route-labels-band is-bottom">
             {stops.map((stop, idx) => {
-              if (idx % 2 === 0) return null;
               const pct = stopCount > 1 ? (idx / (stopCount - 1)) * 100 : 0;
-              const isSelected = selectedStopId === stop.id;
-              const timeDisplay = formatShortTime(
-                stop.actualOrPredictedArrivalMs ??
+              if (idx % 2 === 0) {
+                const schedFallback = stop.scheduledArrivalMs ?? stop.scheduledDepartureMs;
+                const liveMs =
+                  stop.actualOrPredictedArrivalMs ??
                   stop.actualOrPredictedDepartureMs ??
-                  stop.scheduledArrivalMs ??
-                  stop.scheduledDepartureMs
+                  (schedFallback !== null && stop.liveDelayMinutes !== null
+                    ? schedFallback + stop.liveDelayMinutes * 60_000
+                    : null);
+                const delayTxt = formatStopDelayText(stop);
+                if (liveMs === null && !delayTxt) return null;
+                return (
+                  <div
+                    key={`bot-live-${stop.id}`}
+                    className={[
+                      'route-opposite-pill',
+                      'is-bottom',
+                      `dot-${stop.dotStatus.status}`,
+                      stop.isPredicted ? 'is-predicted' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    style={{ left: `${pct}%` }}
+                  >
+                    <span className="route-opposite-time tabular-nums">
+                      {liveMs !== null
+                        ? `${stop.isPredicted || !positionConfirmed ? 'EST ~' : 'Live '}${formatShortTime(liveMs)}`
+                        : stop.isPredicted || !positionConfirmed
+                          ? 'EST'
+                          : 'Live'}
+                    </span>
+                    {delayTxt && (
+                      <span className={`route-stop-delay dot-${stop.dotStatus.status} tabular-nums`}>
+                        {delayTxt}
+                      </span>
+                    )}
+                  </div>
+                );
+              }
+              const isSelected = selectedStopId === stop.id;
+              const officialTime = formatShortTime(
+                stop.scheduledArrivalMs ?? stop.scheduledDepartureMs
               );
               return (
                 <button
@@ -289,7 +364,7 @@ function LegRouteTrack({
                   </span>
                   <span className="route-stop-name">{stop.stationName}</span>
                   <span className="route-stop-time tabular-nums">
-                    {timeDisplay}
+                    {officialTime ? `SCH ${officialTime}` : 'Pass'}
                     {stop.haltMinutes ? ` · ${stop.haltMinutes}m` : ''}
                     {stop.platform ? ` · Platform ${stop.platform}` : ''}
                   </span>
@@ -399,12 +474,28 @@ export function UnifiedRouteGauge({
         id: `${interStop.id}-leg1-end`,
         roleLabel: 'Change station (Leg 1 arrival)',
       };
+      const nextLeg2Stop = model.visibleStops[interIdx + 1];
+      const leg2HasOwnLive =
+        evaluation.leg2ObservationState !== 'unavailable' ||
+        (nextLeg2Stop !== undefined && nextLeg2Stop.liveDelayMinutes !== null);
+      const leg2InterDelay = leg2HasOwnLive
+        ? (leg2Observation?.delayMinutes ?? nextLeg2Stop?.liveDelayMinutes ?? null)
+        : null;
+      const leg2InterDepMs =
+        leg2InterDelay !== null && interStop.scheduledDepartureMs !== null
+          ? interStop.scheduledDepartureMs + leg2InterDelay * 60_000
+          : null;
+
       const leg2StartStop: RouteStopPoint = {
         ...interStop,
         id: `${interStop.id}-leg2-start`,
         roleLabel: 'Change station (Leg 2 departure)',
         scheduledArrivalMs: null,
         actualOrPredictedArrivalMs: null,
+        actualOrPredictedDepartureMs: leg2InterDepMs,
+        liveDelayMinutes: leg2InterDelay,
+        isPredicted: leg2InterDelay !== null,
+        dotStatus: getSegmentColor(leg2InterDelay),
       };
 
       const l1Stops = [...model.visibleStops.slice(0, interIdx), leg1EndStop];

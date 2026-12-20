@@ -90,13 +90,31 @@ async function fetchRemoteCorridorTrains(
   let loaded = false;
 
   if (backendCatalogAvailable !== false && API_BASE_URL) {
-    const backendResponse = await fetchRemoteJson<{ available?: boolean; trains?: unknown }>(
-      `${API_BASE_URL}/api/catalog/corridor?${query}`
-    );
-    if (backendResponse && backendResponse.available !== false) {
+    const [catalogResp, localCorridorResp] = await Promise.all([
+      fetchRemoteJson<{ available?: boolean; trains?: unknown }>(
+        `${API_BASE_URL}/api/catalog/corridor?${query}`
+      ),
+      fetchRemoteJson<{ trains?: unknown }>(
+        `${API_BASE_URL}/api/corridors?${query}`
+      ),
+    ]);
+
+    const byNumber = new Map<string, IrctcCorridorTrain>();
+    if (catalogResp && catalogResp.available !== false) {
       loaded = true;
-      trains = normalizeIrctcCorridorTrains(backendResponse, from, to);
+      for (const t of normalizeIrctcCorridorTrains(catalogResp, from, to)) {
+        byNumber.set(t.trainNumber, t);
+      }
     }
+    if (localCorridorResp && Array.isArray(localCorridorResp.trains)) {
+      loaded = true;
+      for (const t of normalizeIrctcCorridorTrains(localCorridorResp, from, to)) {
+        if (!byNumber.has(t.trainNumber)) {
+          byNumber.set(t.trainNumber, t);
+        }
+      }
+    }
+    trains = Array.from(byNumber.values());
   }
 
   if (!loaded) {
