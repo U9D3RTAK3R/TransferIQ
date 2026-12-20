@@ -14,7 +14,7 @@ A. AWS Lambda Functions (bundled from backend/ into dist/lambda/ via `npm run bu
      - Bundle:   dist/lambda/ingestion/
      - Role:     Polls live rail feed (irctc.dev / authorized feed), writes TrainObservations
                  to DynamoDB, and emits TrainStatusUpdated events to EventBridge.
-     - Trigger:  EventBridge PeriodicFeedPollRule (every 5 minutes) + manual/scheduled events.
+     - Trigger:  EventBridge PeriodicFeedPollRule (every 30 minutes) + manual/scheduled events.
 
   2) TripApiLambda
      - Source:   backend/connection-engine/api-handler.ts (handler: api-handler.apiHandler)
@@ -51,7 +51,7 @@ B. Amazon DynamoDB Tables (all PAY_PER_REQUEST with TTL enabled)
 
 C. Amazon EventBridge + SQS
   - Event Bus: transferiq-fog-mode-bus (TransferIqEventBus)
-  - Rule 1:    PeriodicFeedPollRule -> invokes IngestionLambda every 5 minutes
+  - Rule 1:    PeriodicFeedPollRule -> invokes IngestionLambda every 30 minutes
   - Rule 2:    RouteTrainStatusToEvaluationQueue (source: transferiq.ingestion, detailType: TrainStatusUpdated)
                -> pushes events to ConnectionEvaluationQueue (with ConnectionEvaluationDlq after 3 retries)
 
@@ -92,5 +92,6 @@ Step 5 — Note the Outputs
   - HttpApiUrl (e.g. https://<api-id>.execute-api.ap-southeast-2.amazonaws.com)
   - AlertsTopicArn
   - CloudFrontDistributionDomain
-  Point VITE_API_BASE_URL (in .env / frontend/.env) and EXPO_PUBLIC_API_BASE_URL (in mobile/.env)
+  Point VITE_API_BASE_URL (in frontend/.env only) and EXPO_PUBLIC_API_BASE_URL (in mobile/.env)
   to your deployed HttpApiUrl or custom domain (https://traffiq.duckdns.org).
+  Backend secrets (LIVE_TRAIN_API_KEY, IRCTC_CATALOG_API_KEY, etc.) live ONLY in backend/.env.

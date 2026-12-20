@@ -5,9 +5,7 @@ import {
   type Trip,
 } from '../../../backend/domain/index.ts';
 import {
-  buildThirdPartyRequest,
   normalizeThirdPartyResponse,
-  type ThirdPartyAuthMode,
 } from '../../../backend/ingestion/adapters/payload-normalizer.ts';
 import type { PendingSyncMutation } from '../offline/journey-pack-store.ts';
 
@@ -33,17 +31,6 @@ function buildBackendUrl(path: string): string {
   }
   return `${API_BASE_URL}${normalized}`;
 }
-const ENV_LIVE_API_URL = viteString('VITE_LIVE_TRAIN_API_URL');
-const ENV_LIVE_PNR_API_URL = viteString('VITE_LIVE_PNR_API_URL');
-const ENV_LIVE_API_KEY = viteString('VITE_LIVE_TRAIN_API_KEY');
-const ENV_LIVE_AUTH_MODE =
-  ((viteString('VITE_LIVE_TRAIN_AUTH_MODE') || undefined) as ThirdPartyAuthMode | undefined) ??
-  'bearer';
-const ENV_LIVE_PROVIDER_NAME = viteString('VITE_LIVE_TRAIN_PROVIDER_NAME') || 'Live Rail Feed';
-const ENV_LIVE_RAPIDAPI_HOST = viteString('VITE_LIVE_TRAIN_RAPIDAPI_HOST');
-const ENV_LIVE_TRAIN_PARAM = viteString('VITE_LIVE_TRAIN_PARAM') || 'trainNumber';
-const ENV_LIVE_DATE_PARAM = viteString('VITE_LIVE_DATE_PARAM') || 'travelDate';
-
 const LAST_CONNECTED_STORAGE_KEY = 'transferiq:last_connected_at';
 const LIVE_OBSERVATIONS_STORAGE_KEY = 'transferiq:live_observations_v1';
 const LIVE_ROUTE_SNAPSHOTS_STORAGE_KEY = 'transferiq:live_route_snapshots_v1';
@@ -239,32 +226,13 @@ function saveLiveRouteSnapshot(snapshot: LiveTrainRouteSnapshot): void {
 }
 
 export interface LiveFeedConfig {
-  enabled: boolean;
-  endpointUrl: string;
-  pnrEndpointUrl: string;
-  apiKey: string;
-  authMode: ThirdPartyAuthMode;
-  providerName: string;
-  rapidApiHost: string;
-  trainParam: string;
-  dateParam: string;
   pollIntervalSeconds: number;
 }
 
 export function getLiveFeedConfig(): LiveFeedConfig {
-  const rawName = ENV_LIVE_PROVIDER_NAME.trim();
-  const safeProviderName =
-    rawName && rawName.toLowerCase() !== 'irctc_dev' ? rawName : 'Live Rail Feed';
+  // The frontend communicates ONLY with the TransferIQ backend.
+  // Third-party provider endpoints and API keys live exclusively in backend/.env.
   return {
-    enabled: ENV_LIVE_API_URL.trim().length > 0,
-    endpointUrl: ENV_LIVE_API_URL.trim(),
-    pnrEndpointUrl: ENV_LIVE_PNR_API_URL.trim(),
-    apiKey: ENV_LIVE_API_KEY.trim(),
-    authMode: ENV_LIVE_AUTH_MODE,
-    providerName: safeProviderName,
-    rapidApiHost: ENV_LIVE_RAPIDAPI_HOST.trim(),
-    trainParam: ENV_LIVE_TRAIN_PARAM.trim() || 'trainNumber',
-    dateParam: ENV_LIVE_DATE_PARAM.trim() || 'travelDate',
     pollIntervalSeconds: 180,
   };
 }
@@ -273,8 +241,8 @@ export function isRemoteApiConfigured(): boolean {
   return API_BASE_URL.length > 0;
 }
 
-export function hasLiveFeedSource(config: LiveFeedConfig): boolean {
-  return (config.enabled && config.endpointUrl.trim().length > 0) || isRemoteApiConfigured();
+export function hasLiveFeedSource(_config: LiveFeedConfig): boolean {
+  return isRemoteApiConfigured() || IS_DEV;
 }
 
 export function loadLastConnectedAt(): string | null {
@@ -438,7 +406,7 @@ export async function fetchLiveTrainObservation(
     throw new Error(`Live train data endpoint is not configured for ${query.trainNumber}.`);
   }
 
-  const cacheKey = `${config.endpointUrl.trim() || API_BASE_URL}#${query.trainNumber}#${query.travelDate}`;
+  const cacheKey = `${API_BASE_URL}#${query.trainNumber}#${query.travelDate}`;
   const nowMs = Date.now();
 
   if (!options.forceRefresh) {
@@ -463,64 +431,6 @@ export async function fetchLiveTrainObservation(
 
   const executeFetch = async (): Promise<TrainObservation> => {
     const retrievalTime = new Date().toISOString();
-
-    if (config.enabled && config.endpointUrl.trim().length > 0) {
-      const req = buildThirdPartyRequest(
-        {
-          endpointUrl: config.endpointUrl,
-          apiKey: config.apiKey,
-          authMode: config.authMode,
-          rapidApiHost: config.rapidApiHost,
-          trainParam: config.trainParam,
-          dateParam: config.dateParam,
-        },
-        query
-      );
-
-      let targetUrl = req.url;
-      if (IS_DEV && targetUrl.startsWith('https://api.irctc.dev/')) {
-        targetUrl = targetUrl.replace('https://api.irctc.dev', '/api/irctc');
-      }
-
-      const res = await fetchWithTimeout(targetUrl, { headers: req.headers }, options.signal);
-
-      if (res.status === 429) {
-        const retrySec = parseRetryAfterSeconds(res);
-        rateLimitUntilMs = Date.now() + retrySec * 1000;
-        throw new RateLimitError(
-          `Upstream rate limit (HTTP 429) for train ${query.trainNumber}; pausing ${retrySec}s`,
-          retrySec
-        );
-      }
-
-      if (!res.ok) {
-        throw new Error(`Upstream HTTP ${res.status} for train ${query.trainNumber}`);
-      }
-
-      const payload = await parseJsonResponse<unknown>(res, `Live API for train ${query.trainNumber}`);
-      const normalized = normalizeThirdPartyResponse(payload, {
-        trainNumber: query.trainNumber,
-        travelDate: query.travelDate,
-        providerName: config.providerName.trim() || 'live_rail_api',
-        retrievalTime,
-        providerClass: 'official_feed',
-      });
-
-      if (normalized.provenance.dataState === 'unavailable') {
-        throw new LiveFeedUnavailableError(
-          normalized.provenance.note ?? `Live data unavailable for ${query.trainNumber}`
-        );
-      }
-
-      const routeSnapshot = extractLiveRouteSnapshot(payload, query.trainNumber, query.travelDate);
-      if (routeSnapshot) {
-        saveLiveRouteSnapshot(routeSnapshot);
-      }
-
-      recentLiveCache.set(cacheKey, { observation: normalized, cachedAtMs: Date.now() });
-      return normalized;
-    }
-
     const url = new URL(buildBackendUrl('/api/trains/status'), window.location.origin);
     url.searchParams.set('trainNumber', query.trainNumber);
     url.searchParams.set('travelDate', query.travelDate);
@@ -623,66 +533,25 @@ function normalizeTrainField(raw: unknown): string | undefined {
   return undefined;
 }
 
-function buildPnrRequestHeaders(config: LiveFeedConfig): Record<string, string> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  const key = config.apiKey.trim();
-  if (!key) return headers;
-  if (config.authMode === 'bearer') {
-    headers.Authorization = `Bearer ${key}`;
-  } else if (config.authMode === 'x-api-key') {
-    headers['x-api-key'] = key;
-  } else if (config.authMode === 'x-rapidapi-key') {
-    headers['x-rapidapi-key'] = key;
-    if (config.rapidApiHost.trim()) {
-      headers['x-rapidapi-host'] = config.rapidApiHost.trim();
-    }
-  }
-  return headers;
+function buildPnrRequestHeaders(): Record<string, string> {
+  return { Accept: 'application/json' };
 }
 
-function resolvePnrEndpointUrl(pnr: string, travelDate: string, config: LiveFeedConfig): string | null {
+function resolvePnrEndpointUrl(pnr: string, travelDate: string): string {
   const cleanPnr = encodeURIComponent(pnr.trim());
   const cleanDate = encodeURIComponent(travelDate.trim());
-  const explicit = config.pnrEndpointUrl.trim();
-
-  let rawUrl: string | null = null;
-  if (explicit) {
-    rawUrl = explicit
-      .replaceAll('{pnr}', cleanPnr)
-      .replaceAll(':pnr', cleanPnr)
-      .replaceAll('{travelDate}', cleanDate)
-      .replaceAll('{date}', cleanDate);
-  } else if (config.endpointUrl.includes('api.irctc.dev')) {
-    rawUrl = `https://api.irctc.dev/api/v1/pnr/${cleanPnr}`;
-  } else if (isRemoteApiConfigured()) {
-    rawUrl = `${API_BASE_URL}/pnr/${cleanPnr}?travelDate=${cleanDate}`;
-  }
-
-  if (!rawUrl) return null;
-
-  const url = new URL(
-    rawUrl,
-    typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5173'
-  );
-  if (config.authMode === 'query' && config.apiKey.trim() && !url.searchParams.has('apiKey')) {
-    url.searchParams.set('apiKey', config.apiKey.trim());
-  }
-  let targetUrl = url.toString();
-  if (IS_DEV && targetUrl.startsWith('https://api.irctc.dev/')) {
-    targetUrl = targetUrl.replace('https://api.irctc.dev', '/api/irctc');
-  }
-  return targetUrl;
+  return buildBackendUrl(`/api/pnr/${cleanPnr}?travelDate=${cleanDate}`);
 }
 
 export async function fetchPnrLookup(
   query: { pnr: string; travelDate: string },
-  config: LiveFeedConfig,
+  _config: LiveFeedConfig,
   options: { signal?: AbortSignal } = {}
 ): Promise<PnrLookupResult | null> {
   const cleanPnr = query.pnr.replace(/\D/g, '').slice(0, 10);
   if (cleanPnr.length !== 10) return null;
 
-  const targetUrl = resolvePnrEndpointUrl(cleanPnr, query.travelDate, config);
+  const targetUrl = resolvePnrEndpointUrl(cleanPnr, query.travelDate);
   if (!targetUrl) return null;
 
   const cacheKey = `${cleanPnr}#${query.travelDate}`;
@@ -697,7 +566,7 @@ export async function fetchPnrLookup(
   const run = async (): Promise<PnrLookupResult | null> => {
     const res = await fetchWithTimeout(
       targetUrl,
-      { headers: buildPnrRequestHeaders(config) },
+      { headers: buildPnrRequestHeaders() },
       options.signal
     );
 

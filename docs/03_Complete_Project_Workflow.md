@@ -146,7 +146,7 @@ Every piece of railway status data flows through a single canonical contract (`p
 
 ### Workflow 2 — Event-Driven Train Status Ingestion
 
-1. **Trigger:** **EventBridge Scheduler** invokes the **Ingestion Lambda** on a configurable cadence (e.g., every 2–5 minutes for active travel dates) or on-demand via manual/demo replay trigger.
+1. **Trigger:** **EventBridge Scheduler** invokes the **Ingestion Lambda** every 30 minutes for active travel dates, or on-demand via manual/demo replay trigger.
 2. **Provider Adapter Boundary:** The Ingestion Lambda invokes the active adapter:
    - `AuthorizedFeedAdapter` (NTES / licensed API when configured)
    - `DemoAdapter` (reads realistic progression & outage fixtures from `data/demo/scenarios/`)

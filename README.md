@@ -40,19 +40,21 @@ npm test
 npm run simulate
 
 # 6. Start the offline-first React PWA locally (http://localhost:5173)
-#    Works immediately out-of-the-box with Demo Simulator + full 8,967-station DataMeet CC0 catalog (no .env required).
+#    Works immediately out-of-the-box with Demo Simulator + full 8,967-station DataMeet CC0 catalog (no env required).
 npm run dev
 # (or: npm run dev:web)
 ```
 
 ### Optional: Connect a Live 3rd-Party Train Status API (e.g. `irctc.dev`)
-If you want live running delays instead of Demo Simulator mode:
+The browser talks **only** to the TransferIQ backend; third-party API keys never go in the frontend.
 ```bash
-cp .env.example .env
+cp backend/.env.template backend/.env   # backend secrets only
+cp frontend/.env.example frontend/.env  # frontend only needs VITE_API_BASE_URL
 ```
-- **Local frontend (`npm run dev`):** Fill `VITE_LIVE_TRAIN_API_URL`, `VITE_LIVE_TRAIN_API_KEY`, `VITE_LIVE_TRAIN_AUTH_MODE=x-api-key`, `VITE_LIVE_TRAIN_PROVIDER_NAME=irctc_dev`, and `VITE_LIVE_DATE_PARAM=date` in `.env` (already ignored by `.gitignore`), then restart `npm run dev`. Local dev automatically proxies `https://api.irctc.dev` via `/api/irctc` to avoid browser CORS blocks.
-- **No file editing:** You can also enter your endpoint/key directly in the app under **Demo simulator → 3rd-Party Live Train Status API**.
-- **Production AWS backend:** Configure `TRAIN_FEED_PROVIDER=authorized_ntes` and `AUTHORIZED_FEED_*` on the deployed Lambdas, and set `VITE_API_BASE_URL=<HttpApiUrl>` in `.env`.
+- **Backend (`backend/.env`):** Fill `TRAIN_FEED_PROVIDER=live`, `LIVE_TRAIN_API_URL`, `LIVE_TRAIN_API_KEY`, `LIVE_TRAIN_AUTH_MODE=x-api-key`, `LIVE_TRAIN_PROVIDER_NAME=irctc_dev`, and `LIVE_TRAIN_DATE_PARAM=date`. `npm run dev:api` and `npm run dev` load this file automatically.
+- **Frontend (`frontend/.env`):** Set only `VITE_API_BASE_URL=https://dl510xxa2m.execute-api.ap-southeast-2.amazonaws.com/` (no `VITE_LIVE_*` keys). Vite loads `frontend/.env` automatically.
+- **No root `.env` is used.** Do not create one at the repository root.
+- **Production AWS backend:** Export `backend/.env` before `npm run cdk:deploy` so the Lambda functions receive the live feed configuration.
 
 ---
 

@@ -463,7 +463,7 @@
       eventbridge: {
         name: 'EventBridge (Scheduler + Bus)',
         dot: '#4F8A6B',
-        role: 'Triggers periodic train status polls every 2–5 minutes and routes TrainStatusUpdated events.',
+        role: 'Triggers periodic train status polls every 30 minutes and routes TrainStatusUpdated events.',
         module: 'infra/cdk/events-stack.ts',
         route: 'rate(3 minutes) → EventBus',
         contract: 'detail-type: "TrainStatusUpdated"\nsource: "transferiq.ingestion"',

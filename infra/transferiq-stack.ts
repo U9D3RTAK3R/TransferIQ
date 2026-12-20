@@ -175,9 +175,9 @@ export class TransferIqStack extends cdk.Stack {
     tripsTable.grantReadData(ingestionLambda);
     eventBus.grantPutEventsTo(ingestionLambda);
 
-    // Periodic feed poll via EventBridge Rule (every 5 minutes)
+    // Periodic feed poll via EventBridge Rule (every 30 minutes)
     new events.Rule(this, 'PeriodicFeedPollRule', {
-      schedule: events.Schedule.rate(cdk.Duration.minutes(5)),
+      schedule: events.Schedule.rate(cdk.Duration.minutes(30)),
       enabled: true,
       targets: [new targets.LambdaFunction(ingestionLambda)],
     });

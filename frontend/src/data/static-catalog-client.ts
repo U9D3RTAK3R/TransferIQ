@@ -7,7 +7,6 @@ import {
   normalizeIrctcTrainSchedule,
   type IrctcCorridorTrain,
 } from '../../../backend/catalog/irctc-normalizer.ts';
-import { getLiveFeedConfig } from '../api/client.ts';
 
 export interface StaticCatalogSummary {
   stations: StationMetadata[];
@@ -31,7 +30,6 @@ const viteString = (key: string): string => {
   const value = viteEnv[key];
   return typeof value === 'string' ? value : '';
 };
-const IS_DEV = Boolean(viteEnv.DEV);
 const BACKEND_API_BASE = viteString('VITE_API_BASE_URL').replace(/\/+$/, '');
 const REMOTE_CATALOG_TIMEOUT_MS = 8_000;
 const REMOTE_CATALOG_TTL_MS = 24 * 60 * 60_000;
@@ -104,17 +102,6 @@ async function fetchRemoteJson<T>(url: string, init?: RequestInit): Promise<T | 
   }
 }
 
-function getDirectIrctcConfig(): { baseUrl: string; headers: Record<string, string> } | null {
-  const config = getLiveFeedConfig();
-  if (!config.endpointUrl || !/irctc\.dev/i.test(config.endpointUrl)) return null;
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (config.apiKey) headers['x-api-key'] = config.apiKey;
-  return {
-    baseUrl: IS_DEV ? '/api/irctc' : 'https://api.irctc.dev',
-    headers,
-  };
-}
-
 function toStationMetadata(raw: Record<string, unknown>): StationMetadata | null {
   const code = typeof raw.code === 'string' ? raw.code.trim().toUpperCase() : '';
   const name = typeof raw.name === 'string' ? raw.name.trim() : '';
@@ -169,20 +156,6 @@ async function fetchRemoteStations(): Promise<{ available: boolean; stations: St
     }
   }
 
-  const direct = getDirectIrctcConfig();
-  if (direct) {
-    const payload = await fetchRemoteJson<unknown>(
-      `${direct.baseUrl}/api/v1/trains/stations`,
-      { headers: direct.headers }
-    );
-    if (payload) {
-      const normalized = normalizeIrctcStations(payload);
-      if (normalized.length > 0) {
-        return { available: true, stations: toMetadata(normalized) };
-      }
-    }
-  }
-
   return { available: false, stations: [] };
 }
 
@@ -213,24 +186,6 @@ async function fetchRemoteCorridorTrains(
         if (isUsableIrctcCorridorTrain(train)) byNumber.set(train.trainNumber, train);
       }
       trains = Array.from(byNumber.values());
-    }
-  }
-
-  if (!loaded) {
-    const direct = getDirectIrctcConfig();
-    if (direct) {
-      const payload = await fetchRemoteJson<unknown>(
-        `${direct.baseUrl}/api/v1/trains/search?${query}`,
-        { headers: direct.headers }
-      );
-      if (payload) {
-        loaded = true;
-        const byNumber = new Map<string, IrctcCorridorTrain>();
-        for (const train of normalizeIrctcCorridorTrains(payload, from, to)) {
-          if (isUsableIrctcCorridorTrain(train)) byNumber.set(train.trainNumber, train);
-        }
-        trains = Array.from(byNumber.values());
-      }
     }
   }
 
@@ -268,20 +223,6 @@ async function fetchRemoteTrainSchedule(
       schedule = backendResponse.schedule
         ? normalizeIrctcTrainSchedule(backendResponse.schedule, cleanTrainNumber)
         : null;
-    }
-  }
-
-  if (!loaded) {
-    const direct = getDirectIrctcConfig();
-    if (direct) {
-      const payload = await fetchRemoteJson<unknown>(
-        `${direct.baseUrl}/api/v1/trains/${encodeURIComponent(cleanTrainNumber)}`,
-        { headers: direct.headers }
-      );
-      if (payload) {
-        loaded = true;
-        schedule = normalizeIrctcTrainSchedule(payload, cleanTrainNumber);
-      }
     }
   }
 
