@@ -271,18 +271,8 @@ export async function loadDataMeetCatalog(): Promise<StaticCatalogSummary> {
   return catalogPromise;
 }
 
-export async function fetchScheduleShard(trainNumber: string): Promise<TrainSchedule | null> {
-  const cleanTrainNumber = trainNumber.trim();
-  if (!cleanTrainNumber) return null;
-
-  // irctc.dev is authoritative for train schedules; fall back to the static
-  // shard only when the remote catalog is unavailable/unconfigured.
-  const remote = await fetchRemoteTrainSchedule(cleanTrainNumber);
-  if (remote.available) return remote.schedule;
-
-  const prefix = /^[0-9]{2}/.test(cleanTrainNumber)
-    ? cleanTrainNumber.slice(0, 2)
-    : 'other';
+async function loadStaticShard(trainNumber: string): Promise<Record<string, TrainSchedule>> {
+  const prefix = /^[0-9]{2}/.test(trainNumber) ? trainNumber.slice(0, 2) : 'other';
   if (!shardCache.has(prefix)) {
     const promise = fetchJsonAsset<Record<string, TrainSchedule>>(
       `/data/schedules/schedules-${prefix}.json`,
@@ -295,8 +285,49 @@ export async function fetchScheduleShard(trainNumber: string): Promise<TrainSche
       });
     shardCache.set(prefix, promise);
   }
-  const shard = await shardCache.get(prefix)!;
+  return shardCache.get(prefix)!;
+}
+
+/** Full timetable schedule for a train from the bundled shards (all stops, not just API stops). */
+export async function fetchStaticScheduleShard(trainNumber: string): Promise<TrainSchedule | null> {
+  const cleanTrainNumber = trainNumber.trim();
+  if (!cleanTrainNumber) return null;
+  const shard = await loadStaticShard(cleanTrainNumber);
   return shard[cleanTrainNumber] ?? null;
+}
+
+/**
+ * Combine the API schedule with the full static timetable: API stops keep their
+ * authoritative times, and any intermediate stations only present in the full
+ * timetable are filled in (used for the route gauge "All stations" view).
+ */
+export function mergeScheduleWithFullStops(
+  primary: TrainSchedule | null,
+  full: TrainSchedule | null
+): TrainSchedule | null {
+  if (!primary) return full;
+  if (!full || full.stops.length <= primary.stops.length) return primary;
+  const primaryByCode = new Map(
+    primary.stops.map((stop) => [stop.stationCode.toUpperCase(), stop])
+  );
+  return {
+    ...primary,
+    stops: full.stops.map(
+      (stop) => primaryByCode.get(stop.stationCode.toUpperCase()) ?? stop
+    ),
+  };
+}
+
+export async function fetchScheduleShard(trainNumber: string): Promise<TrainSchedule | null> {
+  const cleanTrainNumber = trainNumber.trim();
+  if (!cleanTrainNumber) return null;
+
+  // irctc.dev is authoritative for train schedules; fall back to the static
+  // shard only when the remote catalog is unavailable/unconfigured.
+  const remote = await fetchRemoteTrainSchedule(cleanTrainNumber);
+  if (remote.available) return remote.schedule;
+
+  return fetchStaticScheduleShard(cleanTrainNumber);
 }
 
 function hasStopTime(stop: TrainSchedule['stops'][number]): boolean {

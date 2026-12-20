@@ -18,6 +18,7 @@ interface SearchableComboboxProps {
   placeholder?: string;
   emptyMessage?: string;
   itemNoun?: string;
+  scopeLabel?: string;
   onChange: (code: string) => void;
 }
 
@@ -33,6 +34,7 @@ export function SearchableCombobox({
   placeholder = 'Type code or name',
   emptyMessage,
   itemNoun = 'option',
+  scopeLabel,
   onChange,
 }: SearchableComboboxProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -374,9 +376,14 @@ export function SearchableCombobox({
               );
             })
           )}
-          {totalMatches > MAX_RENDERED_OPTIONS && (
-            <div className="station-count-hint tabular-nums">
-              Showing {MAX_RENDERED_OPTIONS} of {totalMatches.toLocaleString()} matches — keep typing to narrow
+          {visibleOptions.length > 0 && (totalMatches > MAX_RENDERED_OPTIONS || scopeLabel) && (
+            <div className="station-count-hint tabular-nums" role="status">
+              {scopeLabel ? `${scopeLabel} · ` : ''}
+              {totalMatches > MAX_RENDERED_OPTIONS
+                ? `Showing ${MAX_RENDERED_OPTIONS} of ${totalMatches.toLocaleString()} matches — keep typing to narrow`
+                : `${totalMatches.toLocaleString()} ${itemNoun}${
+                    totalMatches === 1 ? '' : 's'
+                  } available`}
             </div>
           )}
         </div>
@@ -392,6 +399,7 @@ interface StationComboboxProps {
   stations: StationOption[];
   invalid?: boolean;
   placeholder?: string;
+  scopeLabel?: string;
   onChange: (stationCode: string) => void;
 }
 

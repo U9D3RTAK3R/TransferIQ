@@ -24,7 +24,9 @@ import {
 import {
   fetchCorridorSchedules,
   fetchScheduleShard,
+  fetchStaticScheduleShard,
   loadDataMeetCatalog,
+  mergeScheduleWithFullStops,
   setBackendCatalogAvailability,
   type StaticCatalogSummary,
 } from './data/static-catalog-client';
@@ -586,6 +588,7 @@ export function App() {
   const [leg2DepartureTime, setLeg2DepartureTime] = useState('');
   const [leg1DepartureDate, setLeg1DepartureDate] = useState('');
   const [leg2DepartureDate, setLeg2DepartureDate] = useState('');
+  const [showAllStations, setShowAllStations] = useState(false);
 
   // Real browser connectivity & live API state
   const liveConfig = useMemo(() => getLiveFeedConfig(), []);
@@ -634,6 +637,13 @@ export function App() {
   const [fullCatalog, setFullCatalog] = useState<StaticCatalogSummary | null>(null);
   const [staticLeg1Schedule, setStaticLeg1Schedule] = useState<Awaited<ReturnType<typeof fetchScheduleShard>>>(null);
   const [staticLeg2Schedule, setStaticLeg2Schedule] = useState<Awaited<ReturnType<typeof fetchScheduleShard>>>(null);
+  // Full timetable schedules (all intermediate stops) for the route gauge
+  const [fullStaticLeg1Schedule, setFullStaticLeg1Schedule] = useState<
+    Awaited<ReturnType<typeof fetchStaticScheduleShard>>
+  >(null);
+  const [fullStaticLeg2Schedule, setFullStaticLeg2Schedule] = useState<
+    Awaited<ReturnType<typeof fetchStaticScheduleShard>>
+  >(null);
   const [leg1CorridorSchedules, setLeg1CorridorSchedules] = useState<
     Awaited<ReturnType<typeof fetchCorridorSchedules>>
   >([]);
@@ -820,6 +830,8 @@ export function App() {
     if (!leg1TrainNo && !leg2TrainNo && !currentLeg1CorridorKey && !currentLeg2CorridorKey) {
       setStaticLeg1Schedule(null);
       setStaticLeg2Schedule(null);
+      setFullStaticLeg1Schedule(null);
+      setFullStaticLeg2Schedule(null);
       setLeg1CorridorSchedules([]);
       setStaticFallbackSchedules([]);
       setLoadedLeg1CorridorKey('');
@@ -840,8 +852,10 @@ export function App() {
       currentLeg2CorridorKey
         ? fetchCorridorSchedules(fullCatalog, interchange, destination)
         : Promise.resolve([]),
+      leg1TrainNo ? fetchStaticScheduleShard(leg1TrainNo) : Promise.resolve(null),
+      leg2TrainNo ? fetchStaticScheduleShard(leg2TrainNo) : Promise.resolve(null),
     ])
-      .then(([r1, r2, rLeg1, rLeg2]) => {
+      .then(([r1, r2, rLeg1, rLeg2, rFull1, rFull2]) => {
         if (cancelled) return;
         const errors: string[] = [];
 
@@ -856,6 +870,10 @@ export function App() {
           console.error('[TransferIQ Shards] Leg 2 shard error:', r2.reason);
           errors.push(r2.reason instanceof Error ? r2.reason.message : 'Could not load the second train schedule.');
         }
+
+        // Full timetable shards are optional; failures fall back to API stops only.
+        setFullStaticLeg1Schedule(rFull1.status === 'fulfilled' ? rFull1.value : null);
+        setFullStaticLeg2Schedule(rFull2.status === 'fulfilled' ? rFull2.value : null);
 
         if (rLeg1.status === 'fulfilled') {
           setLeg1CorridorSchedules(rLeg1.value);
@@ -900,8 +918,12 @@ export function App() {
     currentLeg2CorridorKey,
   ]);
 
-  const availableStations = useMemo(() => {
-    if (!fullCatalog) return [];
+  // Two scopes for the station pickers:
+  //  - key: stations served by at least one train in the catalog (default)
+  //  - all: every station in the catalog, including stops with no service data
+  // Both are ordered by importance score so major hubs surface first.
+  const { keyStations, allStations } = useMemo(() => {
+    if (!fullCatalog) return { keyStations: [], allStations: [] };
     const { stations, stationTrains, trains } = fullCatalog;
     const hasStationTrainIndex = Object.keys(stationTrains).length > 0;
     const trainByNo = new Map(trains.map((t) => [t.trainNumber, t]));
@@ -921,17 +943,35 @@ export function App() {
       scoreCache.set(code, score);
       return score;
     };
+    const byImportance = (a: StationMetadata, b: StationMetadata) => {
+      const diff = stationScore(b.code) - stationScore(a.code);
+      return diff !== 0 ? diff : a.code.localeCompare(b.code);
+    };
+    const withAliases = (s: StationMetadata) =>
+      STATION_SEARCH_ALIASES[s.code] ? { ...s, keywords: STATION_SEARCH_ALIASES[s.code] } : s;
 
-    return stations
-      .filter((s) => !hasStationTrainIndex || (stationTrains[s.code]?.length ?? 0) > 0)
-      .sort((a, b) => {
-        const diff = stationScore(b.code) - stationScore(a.code);
-        return diff !== 0 ? diff : a.code.localeCompare(b.code);
-      })
-      .map((s) =>
-        STATION_SEARCH_ALIASES[s.code] ? { ...s, keywords: STATION_SEARCH_ALIASES[s.code] } : s
-      );
+    const allStations = [...stations].sort(byImportance).map(withAliases);
+    const keyStations = hasStationTrainIndex
+      ? [...stations]
+          .filter((s) => (stationTrains[s.code]?.length ?? 0) > 0)
+          .sort(byImportance)
+          .map(withAliases)
+      : allStations;
+    return { keyStations, allStations };
   }, [fullCatalog]);
+
+  const availableStations = showAllStations ? allStations : keyStations;
+
+  // Gauge schedules merge API stop times with the full timetable stops so the
+  // "All stations" view can render every intermediate station on each leg.
+  const gaugeLeg1Schedule = useMemo(
+    () => mergeScheduleWithFullStops(staticLeg1Schedule, fullStaticLeg1Schedule),
+    [staticLeg1Schedule, fullStaticLeg1Schedule]
+  );
+  const gaugeLeg2Schedule = useMemo(
+    () => mergeScheduleWithFullStops(staticLeg2Schedule, fullStaticLeg2Schedule),
+    [staticLeg2Schedule, fullStaticLeg2Schedule]
+  );
 
   const interchangeMeta = useMemo(() => {
     if (fullCatalog && interchange) {
@@ -3086,7 +3126,11 @@ export function App() {
                   </button>
                 )}
                 <span className="badge state-unavailable tabular-nums">
-                  {fullCatalog ? `${fullCatalog.stations.length.toLocaleString()} stations` : 'Loading catalog…'}
+                  {fullCatalog
+                    ? `${availableStations.length.toLocaleString()} ${
+                        showAllStations ? 'stations' : 'key stations'
+                      }`
+                    : 'Loading catalog…'}
                 </span>
               </div>
             </div>
@@ -3130,6 +3174,7 @@ export function App() {
                   label="Start station"
                   value={origin}
                   stations={availableStations}
+                  scopeLabel={showAllStations ? 'All stations' : 'Key stations'}
                   invalid={Boolean(
                     (origin && interchange && origin === interchange) ||
                       (origin && destination && origin === destination)
@@ -3143,6 +3188,7 @@ export function App() {
                   label="Change station"
                   value={interchange}
                   stations={availableStations}
+                  scopeLabel={showAllStations ? 'All stations' : 'Key stations'}
                   invalid={Boolean(
                     (origin && interchange && origin === interchange) ||
                       (interchange && destination && interchange === destination)
@@ -3156,6 +3202,7 @@ export function App() {
                   label="Destination station"
                   value={destination}
                   stations={availableStations}
+                  scopeLabel={showAllStations ? 'All stations' : 'Key stations'}
                   invalid={Boolean(
                     (interchange && destination && interchange === destination) ||
                       (origin && destination && origin === destination)
@@ -3790,14 +3837,16 @@ export function App() {
                 <UnifiedRouteGauge
                   trip={trip}
                   evaluation={activeEval}
-                  stations={availableStations}
-                  leg1Schedule={staticLeg1Schedule}
-                  leg2Schedule={staticLeg2Schedule}
+                  stations={allStations}
+                  leg1Schedule={gaugeLeg1Schedule}
+                  leg2Schedule={gaugeLeg2Schedule}
                   leg1Observation={liveLeg1Observation}
                   leg2Observation={liveLeg2Observation}
                   leg1Snapshot={liveLeg1Snapshot}
                   leg2Snapshot={liveLeg2Snapshot}
                   nowMs={nowTickMs}
+                  showAllStations={showAllStations}
+                  onShowAllStationsChange={setShowAllStations}
                 />
 
                 {hasLiveForTrip && (

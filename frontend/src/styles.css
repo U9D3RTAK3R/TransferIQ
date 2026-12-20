@@ -1385,6 +1385,21 @@ button.route-station-dot:focus-visible {
   border-radius: var(--nb-radius-sm);
 }
 
+.leg-switch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.leg-switch-row .leg-switch-wrap {
+  flex: 1 1 240px;
+  width: auto;
+  margin-bottom: 0;
+}
+
 .leg-switch-wrap {
   position: relative;
   display: grid;
@@ -1788,6 +1803,20 @@ label,
 .station-empty-note {
   border-top: 0;
   background: var(--nb-surface);
+}
+
+.station-count-hint {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+}
+
+/* Key / All station scope toggle (next to Leg 1 / Leg 2 tabs) */
+.station-scope-toggle {
+  min-height: 34px;
+  padding: 4px 10px;
+  font-size: var(--text-xs);
+  white-space: nowrap;
 }
 
 .date-trigger {

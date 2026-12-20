@@ -26,6 +26,8 @@ interface UnifiedRouteGaugeProps {
   leg1Snapshot: LiveTrainRouteSnapshot | null;
   leg2Snapshot: LiveTrainRouteSnapshot | null;
   nowMs: number;
+  showAllStations: boolean;
+  onShowAllStationsChange: (showAll: boolean) => void;
 }
 
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -416,8 +418,9 @@ export function UnifiedRouteGauge({
   leg1Snapshot,
   leg2Snapshot,
   nowMs,
+  showAllStations,
+  onShowAllStationsChange,
 }: UnifiedRouteGaugeProps) {
-  const [showAllStops, setShowAllStops] = useState(false);
   const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
   const [activeLeg, setActiveLeg] = useState<'leg1' | 'leg2'>('leg1');
 
@@ -433,7 +436,7 @@ export function UnifiedRouteGauge({
         leg2Observation,
         leg1Snapshot,
         leg2Snapshot,
-        showAllStops,
+        showAllStops: showAllStations,
         nowMs,
       }),
     [
@@ -446,9 +449,13 @@ export function UnifiedRouteGauge({
       leg2Observation,
       leg1Snapshot,
       leg2Snapshot,
-      showAllStops,
+      showAllStations,
       nowMs,
     ]
+  );
+  const keyStopCount = useMemo(
+    () => model.allStops.filter((s) => s.isKeyStop).length,
+    [model.allStops]
   );
 
   // Split visible stops & segments into two separate journeys:
@@ -572,18 +579,6 @@ export function UnifiedRouteGauge({
           >
             {model.positionLabel}
           </span>
-          {model.hasKeyStopReduction && (
-            <button
-              type="button"
-              className="btn-toolbar route-stops-toggle"
-              aria-pressed={showAllStops}
-              onClick={() => setShowAllStops((prev) => !prev)}
-            >
-              {showAllStops
-                ? `Key stops (${model.allStops.filter((s) => s.isKeyStop).length})`
-                : `All stops (${model.allStops.length})`}
-            </button>
-          )}
         </div>
       </div>
 
@@ -600,29 +595,48 @@ export function UnifiedRouteGauge({
 
       {/* Sliding Leg 1 / Leg 2 switcher above station window */}
       {leg2Stops.length >= 2 && (
-        <div className="leg-switch-wrap" role="tablist" aria-label="Choose journey leg">
-          <div
-            className={activeLeg === 'leg2' ? 'leg-switch-thumb is-leg2' : 'leg-switch-thumb'}
-            aria-hidden="true"
-          />
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeLeg === 'leg1'}
-            className={activeLeg === 'leg1' ? 'leg-switch-btn is-active' : 'leg-switch-btn'}
-            onClick={() => setActiveLeg('leg1')}
-          >
-            Leg 1 · {trip.origin} → {trip.interchange}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeLeg === 'leg2'}
-            className={activeLeg === 'leg2' ? 'leg-switch-btn is-active' : 'leg-switch-btn'}
-            onClick={() => setActiveLeg('leg2')}
-          >
-            Leg 2 · {trip.interchange} → {trip.destination}
-          </button>
+        <div className="leg-switch-row">
+          <div className="leg-switch-wrap" role="tablist" aria-label="Choose journey leg">
+            <div
+              className={activeLeg === 'leg2' ? 'leg-switch-thumb is-leg2' : 'leg-switch-thumb'}
+              aria-hidden="true"
+            />
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeLeg === 'leg1'}
+              className={activeLeg === 'leg1' ? 'leg-switch-btn is-active' : 'leg-switch-btn'}
+              onClick={() => setActiveLeg('leg1')}
+            >
+              Leg 1 · {trip.origin} → {trip.interchange}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeLeg === 'leg2'}
+              className={activeLeg === 'leg2' ? 'leg-switch-btn is-active' : 'leg-switch-btn'}
+              onClick={() => setActiveLeg('leg2')}
+            >
+              Leg 2 · {trip.interchange} → {trip.destination}
+            </button>
+          </div>
+          {model.hasKeyStopReduction && (
+            <button
+              type="button"
+              className="btn-toolbar station-scope-toggle"
+              aria-pressed={showAllStations}
+              title={
+                showAllStations
+                  ? 'Switch to key stations on the route'
+                  : 'Switch to all stations on the route'
+              }
+              onClick={() => onShowAllStationsChange(!showAllStations)}
+            >
+              {showAllStations
+                ? `All stations (${model.allStops.length.toLocaleString()})`
+                : `Key stations (${keyStopCount.toLocaleString()})`}
+            </button>
+          )}
         </div>
       )}
 
