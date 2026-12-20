@@ -72,7 +72,7 @@ E. Step Functions, API Gateway & Frontend CDN
 
 Step 1 — Configure AWS CLI & CDK Bootstrap (one-time per AWS account/region)
   aws configure
-  npx cdk bootstrap aws://<ACCOUNT_ID>/ap-south-1
+  npx cdk bootstrap aws://<ACCOUNT_ID>/ap-southeast-2
 
 Step 2 — Export your live rail feed env vars from backend/.env
   cd ~/TransferIQ
@@ -89,7 +89,7 @@ Step 4 — Deploy the Full AWS Stack
 
 Step 5 — Note the Outputs
   After `cdk deploy` completes, CDK prints:
-  - HttpApiUrl (e.g. https://<api-id>.execute-api.ap-south-1.amazonaws.com)
+  - HttpApiUrl (e.g. https://<api-id>.execute-api.ap-southeast-2.amazonaws.com)
   - AlertsTopicArn
   - CloudFrontDistributionDomain
   Point VITE_API_BASE_URL (in .env / frontend/.env) and EXPO_PUBLIC_API_BASE_URL (in mobile/.env)

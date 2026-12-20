@@ -620,6 +620,7 @@ export function App() {
   const [serverPack, setServerPack] = useState<TripPackViewModel | null>(null);
   const [serverHealthy, setServerHealthy] = useState<boolean | null>(null);
   const [smsEnabled, setSmsEnabled] = useState(false);
+  const [smsFormOpen, setSmsFormOpen] = useState(false);
   const [phone, setPhone] = useState(() => getRememberedPhone());
   const [rememberPhone, setRememberPhone] = useState(() => Boolean(getRememberedPhone()));
   const [smsBusy, setSmsBusy] = useState(false);
@@ -2270,24 +2271,28 @@ export function App() {
           ? { className: 'badge state-unavailable', label: 'In-app only' }
           : { className: 'badge state-unavailable', label: 'In-app only' };
 
-  const selectionTripPayload = trip
-    ? {
-        origin: trip.origin,
-        interchange: trip.interchange,
-        destination: trip.destination,
-        travelDate: trip.travelDate,
-        leg1TrainNumber: trip.leg1.trainNumber,
-        leg2TrainNumber: trip.leg2.trainNumber,
-        leg1TrainName: trip.leg1.trainName,
-        leg2TrainName: trip.leg2.trainName,
-        leg1DepartureIso: trip.leg1.scheduledDepartureIso,
-        leg1ArrivalIso: trip.leg1.scheduledArrivalIso,
-        leg2DepartureIso: trip.leg2.scheduledDepartureIso,
-        leg2ArrivalIso: trip.leg2.scheduledArrivalIso,
-        minTransferMinutes: dynamicPolicy?.transferMinutes ?? trip.minTransferMinutes,
-        alertThresholdMinutes: dynamicPolicy?.thresholdMinutes ?? trip.alertThresholdMinutes,
-      }
-    : null;
+  const selectionTripPayload = useMemo(
+    () =>
+      trip
+        ? {
+            origin: trip.origin,
+            interchange: trip.interchange,
+            destination: trip.destination,
+            travelDate: trip.travelDate,
+            leg1TrainNumber: trip.leg1.trainNumber,
+            leg2TrainNumber: trip.leg2.trainNumber,
+            leg1TrainName: trip.leg1.trainName,
+            leg2TrainName: trip.leg2.trainName,
+            leg1DepartureIso: trip.leg1.scheduledDepartureIso,
+            leg1ArrivalIso: trip.leg1.scheduledArrivalIso,
+            leg2DepartureIso: trip.leg2.scheduledDepartureIso,
+            leg2ArrivalIso: trip.leg2.scheduledArrivalIso,
+            minTransferMinutes: dynamicPolicy?.transferMinutes ?? trip.minTransferMinutes,
+            alertThresholdMinutes: dynamicPolicy?.thresholdMinutes ?? trip.alertThresholdMinutes,
+          }
+        : null,
+    [trip, dynamicPolicy?.transferMinutes, dynamicPolicy?.thresholdMinutes]
+  );
 
   // Sync active trip to backend API (POST /trips) ONLY after Search is committed
   useEffect(() => {
@@ -2352,17 +2357,37 @@ export function App() {
     savePendingActions(actions);
   };
 
-  // Flush offline mutation queue when back online
+  const serverPackRef = useRef<TripPackViewModel | null>(null);
+  useEffect(() => {
+    serverPackRef.current = serverPack;
+  }, [serverPack]);
+
+  // Flush offline mutation queue when back online (or when a server trip becomes available)
   useEffect(() => {
     if (isBrowserOffline) return;
     const actions = loadPendingActions();
     if (actions.length === 0) return;
     void (async () => {
+      const currentPack = serverPackRef.current;
       const remaining: PendingAction[] = [];
       let didComplete = false;
       for (const action of actions) {
         try {
-          if (action.type === 'sms_opt_in') await optInSms(action.tripId, action.phoneE164);
+          if (action.type === 'sms_opt_in') {
+            // The queued opt-in may have been created offline before the trip
+            // existed on the server; make sure the server trip exists first.
+            if (
+              activeServerTripId === action.tripId &&
+              selectionTripPayload &&
+              (!currentPack ||
+                currentPack.trip.tripId !== action.tripId ||
+                currentPack.trip.status !== 'ACTIVE')
+            ) {
+              await createServerTrip(selectionTripPayload);
+              setServerHealthy(true);
+            }
+            await optInSms(action.tripId, action.phoneE164);
+          }
           if (action.type === 'sms_opt_out') await optOutSms(action.tripId);
           if (action.type === 'complete_trip') {
             await completeServerTrip(action.tripId);
@@ -2374,21 +2399,22 @@ export function App() {
       }
       savePendingActionsLocal(remaining);
       if (
-        (serverPack?.trip?.tripId || activeServerTripId) &&
+        (currentPack?.trip?.tripId || activeServerTripId) &&
         remaining.length !== actions.length &&
         !didComplete
       ) {
-        const refreshTripId = serverPack?.trip?.tripId ?? activeServerTripId;
+        const refreshTripId = currentPack?.trip?.tripId ?? activeServerTripId;
         try {
           const next = await getServerTripPack(refreshTripId, { refresh: false });
           setServerPack(next);
           setSmsEnabled(next.notificationState.enabled);
+          if (next.notificationState.enabled) setSmsFormOpen(false);
         } catch {
           /* ignore */
         }
       }
     })();
-  }, [isBrowserOffline, serverPack?.trip?.tripId, activeServerTripId, serverHealthy]);
+  }, [isBrowserOffline, serverHealthy, activeServerTripId, selectionTripPayload]);
 
   const handleSmsToggle = async (nextEnabled: boolean) => {
     const tripId = activeServerTripId || serverPack?.trip?.tripId;
@@ -2398,6 +2424,8 @@ export function App() {
     }
     setSmsMessage(null);
     if (!nextEnabled) {
+      setSmsFormOpen(false);
+      if (!smsEnabled) return;
       if (isBrowserOffline) {
         savePendingActionsLocal(enqueueAction({ type: 'sms_opt_out', tripId }));
         setSmsEnabled(false);
@@ -2434,7 +2462,7 @@ export function App() {
       }
       return;
     }
-    setSmsEnabled(true);
+    setSmsFormOpen(true);
   };
 
   const handleSaveSms = async () => {
@@ -2453,7 +2481,7 @@ export function App() {
 
     if (isBrowserOffline) {
       savePendingActionsLocal(enqueueAction({ type: 'sms_opt_in', tripId, phoneE164: normalized }));
-      setSmsEnabled(true);
+      setSmsFormOpen(true);
       setSmsMessage('Offline: SMS opt-in queued. It will sync to the server when online.');
       return;
     }
@@ -2480,6 +2508,7 @@ export function App() {
       const next = res.pack ?? (await getServerTripPack(targetTripId));
       setServerPack(next);
       setSmsEnabled(true);
+      setSmsFormOpen(false);
       setSmsMessage(`Server SMS alerts enabled.${res.notificationState.maskedPhone ? ` Number: ${res.notificationState.maskedPhone}` : ''}`);
       savePendingActionsLocal(clearAction({ type: 'sms_opt_in', tripId: targetTripId, phoneE164: normalized }));
     } catch (e: unknown) {
@@ -2512,6 +2541,7 @@ export function App() {
           : null
       );
       setSmsEnabled(false);
+      setSmsFormOpen(false);
       savePendingActionsLocal(enqueueAction({ type: 'complete_trip', tripId }));
       setSmsMessage('Offline: trip end queued. Server records will be deleted when online.');
       return;
@@ -2524,6 +2554,7 @@ export function App() {
           : null
       );
       setSmsEnabled(false);
+      setSmsFormOpen(false);
       setSmsMessage('Trip ended. Server-side trip and contact records deleted.');
       savePendingActionsLocal(clearAction({ type: 'complete_trip', tripId }));
     } catch (e: unknown) {
@@ -2796,14 +2827,14 @@ export function App() {
                 <label style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
                   <input
                     type="checkbox"
-                    checked={smsEnabled}
+                    checked={smsEnabled || smsFormOpen}
                     onChange={(e) => void handleSmsToggle(e.target.checked)}
-                    disabled={smsBusy || !(activeServerTripId || serverPack?.trip?.tripId)}
+                    disabled={smsBusy}
                   />
                   <span>Enable offline SMS alerts for this trip (server-sent)</span>
                 </label>
 
-                {smsEnabled && (
+                {(smsEnabled || smsFormOpen) && (
                   <>
                     <div className="field-grid" style={{ marginTop: 'var(--space-2)' }}>
                       <label>
@@ -2828,7 +2859,7 @@ export function App() {
                       <button
                         type="button"
                         className="btn-primary"
-                        disabled={smsBusy || !(activeServerTripId || serverPack?.trip?.tripId)}
+                        disabled={smsBusy}
                         onClick={() => void handleSaveSms()}
                       >
                         {smsBusy ? 'Saving…' : isBrowserOffline ? 'Queue SMS opt-in' : 'Save SMS opt-in (server)'}

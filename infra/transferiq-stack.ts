@@ -178,6 +178,7 @@ export class TransferIqStack extends cdk.Stack {
     // Periodic feed poll via EventBridge Rule (every 5 minutes)
     new events.Rule(this, 'PeriodicFeedPollRule', {
       schedule: events.Schedule.rate(cdk.Duration.minutes(5)),
+      enabled: true,
       targets: [new targets.LambdaFunction(ingestionLambda)],
     });
 

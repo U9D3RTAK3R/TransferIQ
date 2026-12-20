@@ -148,9 +148,9 @@ Because I do not have direct access to your AWS console, billing account, or IAM
 
 ### A. Account, IAM & CLI Environment Setup
 
-1. **AWS Account & Region Selection:** Choose a primary deployment region (e.g., `ap-south-1` Mumbai for lowest latency to Indian rail users and Indian API endpoints).
+1. **AWS Account & Region Selection:** This project is deployed in `ap-southeast-2` (Sydney) because the AWS Organization SCP restricts the account to that region.
 2. **IAM User / SSO Role:** Create an IAM developer role or CLI profile (`aws configure` / `aws sso login`) with permissions to deploy CloudFormation/CDK stacks (Lambda, DynamoDB, EventBridge, SQS, Step Functions, SNS, S3, CloudFront, API Gateway, IAM, CloudWatch).
-3. **AWS CDK Bootstrap:** Run `cdk bootstrap aws://<ACCOUNT_ID>/ap-south-1` once in your terminal before the first deployment.
+3. **AWS CDK Bootstrap:** Run `cdk bootstrap aws://<ACCOUNT_ID>/ap-southeast-2` once in your terminal before the first deployment.
 4. **Billing / Budget Alert:** Set a monthly AWS Budget alarm (e.g., `$5–$20`) in the AWS Billing console to protect hackathon credits.
 
 ### B. Secrets & External Credentials Configuration
