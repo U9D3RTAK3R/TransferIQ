@@ -27,6 +27,7 @@ import { findFallbackServices } from './fallback-search.ts';
 import { reconcileTripUpdate } from './evaluator-handler.ts';
 import {
   dispatchNotificationHandler,
+  sendTestSmsHandler,
   type NotificationTaskInput,
 } from '../notifications/dispatcher.ts';
 import {
@@ -57,12 +58,14 @@ type DdbLike = { send(command: any): Promise<any> };
 export interface ApiHandlerDeps {
   ddb?: DdbLike;
   dispatchAlert?: (input: NotificationTaskInput) => Promise<unknown>;
+  sendTestSms?: (input: { tripId: string; phoneE164: string; message: string }) => Promise<{ messageId?: string; smsSent?: boolean }>;
   now?: () => string;
 }
 
 interface ApiHandlerContext {
   ddb: DdbLike;
   dispatchAlert: (input: NotificationTaskInput) => Promise<unknown>;
+  sendTestSms: (input: { tripId: string; phoneE164: string; message: string }) => Promise<{ messageId?: string; smsSent?: boolean }>;
   tripsTable: string;
   obsTable: string;
   contactsTable: string;
@@ -619,6 +622,7 @@ export async function apiHandler(
   const ctx: ApiHandlerContext = {
     ddb: deps.ddb ?? ({ send: (command: unknown) => ddb.send(command as any) } as DdbLike),
     dispatchAlert: deps.dispatchAlert ?? ((input) => dispatchNotificationHandler(input)),
+    sendTestSms: deps.sendTestSms ?? ((input) => sendTestSmsHandler(input)),
     tripsTable: process.env.TRIPS_TABLE_NAME ?? '',
     obsTable: process.env.OBSERVATIONS_TABLE_NAME ?? '',
     contactsTable: process.env.TRIP_CONTACTS_TABLE_NAME ?? '',
@@ -874,6 +878,63 @@ export async function apiHandler(
       notificationState: pack.notificationState,
       pack,
     });
+  }
+
+  if (normalizedRouteKey === 'POST /trips/{tripId}/notifications/sms/test') {
+    const tripId = event.pathParameters?.tripId;
+    if (!tripId) return respond(400, { error: 'Missing tripId' });
+
+    const loaded = await loadActiveTrip(ctx, tripId);
+    if (loaded.kind !== 'ok') {
+      return respond(404, {
+        error: loaded.kind === 'expired' ? 'Trip expired or completed' : 'Trip not found',
+      });
+    }
+    if (!ctx.contactsTable) {
+      return respond(400, { error: 'SMS alerts are not configured on this server.' });
+    }
+    const contactRes = await ctx.ddb.send(
+      new GetCommand({ TableName: ctx.contactsTable, Key: { pk: `TRIP#${tripId}` } })
+    );
+    const contact = contactRes.Item as
+      | { phoneE164?: string; status?: string; ttlEpochSeconds?: number }
+      | undefined;
+    const nowEpoch = Math.floor(Date.parse(ctx.nowIso) / 1000);
+    const active =
+      contact &&
+      contact.status === 'ACTIVE' &&
+      typeof contact.phoneE164 === 'string' &&
+      contact.phoneE164.trim().length > 0 &&
+      (!contact.ttlEpochSeconds || contact.ttlEpochSeconds > nowEpoch);
+    if (!active || !contact?.phoneE164) {
+      return respond(400, {
+        error: 'SMS alerts are not enabled for this trip. Save your phone number first.',
+      });
+    }
+
+    const trip = loaded.trip;
+    const message = `TransferIQ test alert: SMS alerts are working for ${trip.origin} -> ${trip.interchange} -> ${trip.destination}. You will get a message here if your connection is at risk.`;
+    try {
+      const result = await ctx.sendTestSms({
+        tripId,
+        phoneE164: contact.phoneE164,
+        message,
+      });
+      return respond(200, {
+        ok: true,
+        smsSent: result.smsSent ?? true,
+        smsMessageId: result.messageId ?? null,
+        maskedPhone: maskPhoneNumber(contact.phoneE164),
+      });
+    } catch (error) {
+      console.error(
+        '[transferiq-api] test SMS failed:',
+        error instanceof Error ? error.message : error
+      );
+      return respond(502, {
+        error: `Failed to send test SMS: ${error instanceof Error ? error.message : 'SMS provider error'}`,
+      });
+    }
   }
 
   if (normalizedRouteKey === 'DELETE /trips/{tripId}/notifications/sms') {

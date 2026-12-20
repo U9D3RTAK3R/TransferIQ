@@ -345,6 +345,7 @@ export class TransferIqStack extends cdk.Stack {
       apigwv2.HttpMethod.POST,
       apigwv2.HttpMethod.DELETE,
     ]);
+    addApiRoutes('/trips/{tripId}/notifications/sms/test', [apigwv2.HttpMethod.POST]);
     addApiRoutes('/trips/{tripId}/complete', [apigwv2.HttpMethod.POST]);
     addApiRoutes('/webhooks/sms/inbound', [apigwv2.HttpMethod.POST]);
 

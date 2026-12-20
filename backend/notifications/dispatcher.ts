@@ -136,3 +136,27 @@ export async function dispatchNotificationHandler(
 
   return { ...decision, messageId, smsMessageId, smsSent };
 }
+
+export interface TestSmsInput {
+  tripId: string;
+  phoneE164: string;
+  message: string;
+}
+
+export async function sendTestSmsHandler(
+  input: TestSmsInput
+): Promise<{ messageId?: string; smsSent: boolean }> {
+  const pub = await sns.send(
+    new PublishCommand({
+      PhoneNumber: input.phoneE164,
+      Message: input.message.slice(0, 480),
+      MessageAttributes: {
+        'AWS.SNS.SMS.SMSType': { DataType: 'String', StringValue: 'Transactional' },
+      },
+    })
+  );
+  console.log(
+    `[sms-test] trip=${input.tripId} to=${maskPhoneNumber(input.phoneE164)} messageId=${pub.MessageId ?? 'unknown'}`
+  );
+  return { messageId: pub.MessageId, smsSent: true };
+}

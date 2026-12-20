@@ -61,6 +61,7 @@ import {
   getTripPack as getServerTripPack,
   optInSms,
   optOutSms,
+  sendTestSms,
   setRememberedPhone,
   updateTripPreferences,
 } from './api/server-client';
@@ -624,6 +625,7 @@ export function App() {
   const [phone, setPhone] = useState(() => getRememberedPhone());
   const [rememberPhone, setRememberPhone] = useState(() => Boolean(getRememberedPhone()));
   const [smsBusy, setSmsBusy] = useState(false);
+  const [testAlertBusy, setTestAlertBusy] = useState(false);
   const [smsMessage, setSmsMessage] = useState<string | null>(null);
   const [pendingActions, setPendingActions] = useState<PendingAction[]>(() => loadPendingActions());
   const serverSyncKeyRef = useRef('');
@@ -2173,45 +2175,66 @@ export function App() {
   };
 
   const handleSendTestAlert = async () => {
-    let permission = browserPermission;
-    if (permission === 'default') {
-      permission = await requestBrowserAlertPermission();
-      setBrowserPermission(permission);
-    }
-    const hasTripContext = Boolean(trip && activeEval && hasLiveForTrip);
-    const title = hasTripContext
-      ? `Test alert: ${trip!.origin} → ${trip!.interchange} → ${trip!.destination}`
-      : 'TransferIQ test alert';
-    const body = hasTripContext
-      ? `Browser alerts are working. You will get a heads-up here if your connection at ${trip!.interchange} is at risk.`
-      : 'Browser alerts are working. Enter your two trains to get a heads-up when your connection is at risk.';
-    const testId = `test-${Date.now()}`;
-    setActiveInAppAlert({
-      id: testId,
-      toneClass: 'is-warn',
-      message: `Test alert — ${body}`,
-    });
-    setDismissedInAppAlertId(null);
+    setTestAlertBusy(true);
+    try {
+      let permission = browserPermission;
+      if (permission === 'default') {
+        permission = await requestBrowserAlertPermission();
+        setBrowserPermission(permission);
+      }
+      const hasTripContext = Boolean(trip && activeEval && hasLiveForTrip);
+      const title = hasTripContext
+        ? `Test alert: ${trip!.origin} → ${trip!.interchange} → ${trip!.destination}`
+        : 'TransferIQ test alert';
+      const body = hasTripContext
+        ? `Browser alerts are working. You will get a heads-up here if your connection at ${trip!.interchange} is at risk.`
+        : 'Browser alerts are working. Enter your two trains to get a heads-up when your connection is at risk.';
+      const testId = `test-${Date.now()}`;
+      setActiveInAppAlert({
+        id: testId,
+        toneClass: 'is-warn',
+        message: `Test alert — ${body}`,
+      });
+      setDismissedInAppAlertId(null);
 
-    if (permission === 'granted') {
-      const delivered = await showBrowserAlert({ title, body, tag: 'transferiq-test', url: '/' });
-      setAlertStatusMessage(
-        delivered
+      let browserStatus: string;
+      if (permission === 'granted') {
+        const delivered = await showBrowserAlert({ title, body, tag: 'transferiq-test', url: '/' });
+        browserStatus = delivered
           ? 'Test alert sent to this browser.'
-          : 'Could not show a browser notification. In-app alerts still work.'
-      );
-    } else if (permission === 'denied') {
-      setAlertStatusMessage(
-        'Browser alerts are blocked. Allow notifications in your browser settings to enable them.'
-      );
-    } else if (permission === 'unsupported') {
-      setAlertStatusMessage(
-        'This browser does not support system notifications. In-app alerts still work.'
-      );
-    } else {
-      setAlertStatusMessage(
-        'Browser alerts are not enabled yet. Allow notifications to send a system alert.'
-      );
+          : 'Could not show a browser notification. In-app alerts still work.';
+      } else if (permission === 'denied') {
+        browserStatus =
+          'Browser alerts are blocked. Allow notifications in your browser settings to enable them.';
+      } else if (permission === 'unsupported') {
+        browserStatus =
+          'This browser does not support system notifications. In-app alerts still work.';
+      } else {
+        browserStatus =
+          'Browser alerts are not enabled yet. Allow notifications to send a system alert.';
+      }
+
+      const smsTripId = activeServerTripId || serverPack?.trip?.tripId;
+      let smsStatus: string;
+      if (smsEnabled && smsTripId) {
+        if (isBrowserOffline) {
+          smsStatus = 'Test SMS not sent because you are offline.';
+        } else {
+          try {
+            const res = await sendTestSms(smsTripId);
+            smsStatus = `Test SMS sent to ${res.maskedPhone ?? 'your phone'}.`;
+          } catch (e: unknown) {
+            smsStatus = e instanceof Error ? e.message : 'Failed to send test SMS.';
+          }
+        }
+      } else {
+        smsStatus =
+          'No test SMS sent: enable server SMS alerts and save your phone number first.';
+      }
+      setSmsMessage(smsStatus);
+      setAlertStatusMessage(`${browserStatus} ${smsStatus}`);
+    } finally {
+      setTestAlertBusy(false);
     }
   };
 
@@ -2788,9 +2811,10 @@ export function App() {
                 <button
                   type="button"
                   className="btn-secondary"
+                  disabled={testAlertBusy}
                   onClick={() => void handleSendTestAlert()}
                 >
-                  Send test alert
+                  {testAlertBusy ? 'Sending…' : 'Send test alert'}
                 </button>
                 {(serverPack?.trip?.tripId || activeServerTripId) &&
                   (!serverPack || serverPack.trip.status === 'ACTIVE') && (

@@ -20,7 +20,8 @@ A. AWS Lambda Functions (bundled from backend/ into dist/lambda/ via `npm run bu
      - Source:   backend/connection-engine/api-handler.ts (handler: api-handler.apiHandler)
      - Bundle:   dist/lambda/connection-engine/
      - Role:     HTTP API backend for /health, /trains/status, /trips, /trips/{tripId}/pack,
-                 /trips/{tripId}, /trips/{tripId}/notifications/sms, /trips/{tripId}/complete.
+                 /trips/{tripId}, /trips/{tripId}/notifications/sms,
+                 /trips/{tripId}/notifications/sms/test, /trips/{tripId}/complete.
      - Trigger:  Amazon API Gateway v2 (TransferIqHttpApi).
 
   3) ConnectionEvaluatorLambda

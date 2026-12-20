@@ -216,6 +216,30 @@ export function createApiServer(opts?: { store?: ReturnType<typeof createStore>;
       });
     }
 
+    const smsTestMatch = url.pathname.match(/^\/api\/trips\/([^/]+)\/notifications\/sms\/test$/);
+    if (smsTestMatch && method === 'POST') {
+      const tripId = decodeURIComponent(smsTestMatch[1]);
+      const trip = getTrip(store, tripId, nowIso);
+      if (!trip) return json(res, 404, { error: 'Trip not found' });
+      const contact = store.contacts.get(tripId);
+      if (!contact || contact.status !== 'ACTIVE') {
+        return json(res, 400, { error: 'SMS alerts are not enabled for this trip. Save your phone number first.' });
+      }
+      const message = `TransferIQ test alert: SMS alerts are working for ${trip.origin} -> ${trip.interchange} -> ${trip.destination}. You will get a message here if your connection is at risk.`;
+      try {
+        await notifier.sendSms({
+          to: contact.phoneE164,
+          body: message,
+          tripId,
+          idempotencyKey: `${tripId}:test:${Date.now()}`,
+        });
+        const masked = contact.phoneE164.replace(/\d(?=\d{2}$)/g, '*');
+        return json(res, 200, { ok: true, smsSent: true, maskedPhone: masked });
+      } catch (error) {
+        return json(res, 502, { error: `Failed to send test SMS: ${error instanceof Error ? error.message : 'SMS provider error'}` });
+      }
+    }
+
     const completeMatch = url.pathname.match(/^\/api\/trips\/([^/]+)\/complete$/);
     if (completeMatch && method === 'POST') {
       const result = completeTrip(store, decodeURIComponent(completeMatch[1]), nowIso);

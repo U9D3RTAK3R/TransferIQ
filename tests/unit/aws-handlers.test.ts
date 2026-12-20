@@ -214,10 +214,15 @@ test('apiHandler AWS flow: selection trip, pack contract, preferences, SMS opt-i
   process.env.TRAIN_FEED_PROVIDER = 'demo';
 
   const dispatched: unknown[] = [];
+  const testSmsCalls: Array<{ tripId: string; phoneE164: string; message: string }> = [];
   const deps = {
     ddb: fakeDdb,
     dispatchAlert: async (input: unknown) => {
       dispatched.push(input);
+    },
+    sendTestSms: async (input: { tripId: string; phoneE164: string; message: string }) => {
+      testSmsCalls.push(input);
+      return { messageId: 'sms-test-message-id', smsSent: true };
     },
   };
 
@@ -294,6 +299,24 @@ test('apiHandler AWS flow: selection trip, pack contract, preferences, SMS opt-i
     assert.equal(optInBody.pack.trip.smsAlertsEnabled, true);
     assert.equal(dispatched.length, 1);
 
+    const testSms = await apiHandler(
+      {
+        routeKey: 'POST /api/trips/{tripId}/notifications/sms/test',
+        pathParameters: { tripId },
+        body: '{}',
+      },
+      deps
+    );
+    assert.equal(testSms.statusCode, 200);
+    const testSmsBody = JSON.parse(testSms.body);
+    assert.equal(testSmsBody.ok, true);
+    assert.equal(testSmsBody.smsSent, true);
+    assert.equal(testSmsBody.smsMessageId, 'sms-test-message-id');
+    assert.match(testSmsBody.maskedPhone, /\*+10$/);
+    assert.equal(testSmsCalls.length, 1);
+    assert.equal(testSmsCalls[0].phoneE164, '+919876543210');
+    assert.match(testSmsCalls[0].message, /TransferIQ test alert/);
+
     // Re-syncing the same selection must preserve the active SMS opt-in.
     const resynced = await apiHandler(
       { routeKey: 'POST /trips', body: JSON.stringify(selection) },
@@ -320,6 +343,17 @@ test('apiHandler AWS flow: selection trip, pack contract, preferences, SMS opt-i
       deps
     );
     assert.equal(optOutAgain.statusCode, 200);
+
+    const testSmsWithoutContact = await apiHandler(
+      {
+        routeKey: 'POST /trips/{tripId}/notifications/sms/test',
+        pathParameters: { tripId },
+        body: '{}',
+      },
+      deps
+    );
+    assert.equal(testSmsWithoutContact.statusCode, 400);
+    assert.equal(testSmsCalls.length, 1);
 
     const completed = await apiHandler(
       {

@@ -104,6 +104,18 @@ export async function optOutSms(tripId: string): Promise<{ ok: boolean }> {
   return request(`/api/trips/${encodeURIComponent(tripId)}/notifications/sms`, { method: 'DELETE' });
 }
 
+export async function sendTestSms(tripId: string): Promise<{
+  ok: boolean;
+  smsSent: boolean;
+  smsMessageId?: string | null;
+  maskedPhone?: string | null;
+}> {
+  return request(`/api/trips/${encodeURIComponent(tripId)}/notifications/sms/test`, {
+    method: 'POST',
+    body: '{}',
+  });
+}
+
 export async function completeTrip(tripId: string): Promise<{ ok: boolean }> {
   return request(`/api/trips/${encodeURIComponent(tripId)}/complete`, { method: 'POST' });
 }
