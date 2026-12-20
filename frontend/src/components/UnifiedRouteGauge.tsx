@@ -10,6 +10,8 @@ import {
 import type { LiveTrainRouteSnapshot } from '../api/client';
 import {
   buildUnifiedRouteModel,
+  getSegmentColor,
+  type RouteSegment,
   type RouteStopPoint,
 } from '../utils/route-gauge';
 
@@ -38,6 +40,12 @@ function formatMsIst(ms: number | null): string {
   return `${hh}:${mm} IST, ${dd} ${mon}`;
 }
 
+function formatStopDelayText(stop: RouteStopPoint): string | null {
+  if (stop.liveDelayMinutes === null) return null;
+  if (stop.liveDelayMinutes <= 0) return 'On time';
+  return `${formatDurationMinutes(stop.liveDelayMinutes, { signed: true })} late`;
+}
+
 function formatShortTime(ms: number | null): string {
   if (ms === null) return '';
   const ist = new Date(ms + 330 * 60_000);
@@ -45,7 +53,356 @@ function formatShortTime(ms: number | null): string {
   const mm = String(ist.getUTCMinutes()).padStart(2, '0');
   const dd = String(ist.getUTCDate()).padStart(2, '0');
   const mon = SHORT_MONTHS[ist.getUTCMonth()] ?? '';
-  return `${hh}:${mm}, ${dd} ${mon}`;
+  return `${hh}:${mm} · ${dd} ${mon}`;
+}
+
+interface LegTrackProps {
+  ariaLabel: string;
+  stops: RouteStopPoint[];
+  segments: RouteSegment[];
+  trainPercent: number | null;
+  positionConfirmed: boolean;
+  positionLabel: string;
+  selectedStopId: string | null;
+  onSelectStop: (id: string) => void;
+  sliderId: string;
+  tripKey: string;
+}
+
+function LegRouteTrack({
+  ariaLabel,
+  stops,
+  segments,
+  trainPercent,
+  positionConfirmed,
+  positionLabel,
+  selectedStopId,
+  onSelectStop,
+  sliderId,
+  tripKey,
+}: LegTrackProps) {
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [scrollLeftPx, setScrollLeftPx] = useState(0);
+  const [maxScrollPx, setMaxScrollPx] = useState(0);
+
+  const stopCount = stops.length;
+  const minTrackWidthPx = Math.max(320, Math.max(1, stopCount - 1) * 184 + 176);
+  const canScrollHorizontally = maxScrollPx > 4;
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+    const stage = stageRef.current;
+    if (!el || !stage || el.scrollWidth <= el.clientWidth + 1 || trainPercent === null) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const stageRect = stage.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    const stageLeftInContent = stageRect.left - elRect.left + el.scrollLeft;
+    const markerCenterPx = stageLeftInContent + (trainPercent / 100) * stageRect.width;
+    const desiredLeft = Math.max(
+      0,
+      Math.min(maxScroll, markerCenterPx - el.clientWidth / 2)
+    );
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    el.scrollTo({
+      left: desiredLeft,
+      behavior: reducedMotion ? 'auto' : 'smooth',
+    });
+  }, [trainPercent, stopCount, tripKey]);
+
+  const syncScrollState = () => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, Math.round(el.scrollWidth - el.clientWidth));
+    setMaxScrollPx(maxScroll);
+    setScrollLeftPx(Math.max(0, Math.min(maxScroll, Math.round(el.scrollLeft))));
+  };
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    syncScrollState();
+    const rafId = window.requestAnimationFrame(syncScrollState);
+    const observer =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => syncScrollState())
+        : null;
+    observer?.observe(el);
+    window.addEventListener('resize', syncScrollState);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+      window.removeEventListener('resize', syncScrollState);
+    };
+  }, [stopCount, minTrackWidthPx, tripKey]);
+
+  return (
+    <>
+      <div
+        ref={scrollerRef}
+        className={canScrollHorizontally ? 'route-gauge-scroller has-slider' : 'route-gauge-scroller'}
+        role="region"
+        tabIndex={0}
+        aria-label={ariaLabel}
+        onScroll={syncScrollState}
+      >
+        <div
+          className="route-gauge-inner"
+          style={{ minWidth: stopCount > 3 ? `${minTrackWidthPx}px` : '100%' }}
+        >
+          {/* Top Alternating Station Labels (even = station + official time; odd = opposite actual time) */}
+          <div className="route-labels-band is-top">
+            {stops.map((stop, idx) => {
+              const pct = stopCount > 1 ? (idx / (stopCount - 1)) * 100 : 0;
+              if (idx % 2 !== 0) {
+                const schedFallback = stop.scheduledArrivalMs ?? stop.scheduledDepartureMs;
+                const liveMs =
+                  stop.actualOrPredictedArrivalMs ??
+                  stop.actualOrPredictedDepartureMs ??
+                  (schedFallback !== null && stop.liveDelayMinutes !== null
+                    ? schedFallback + stop.liveDelayMinutes * 60_000
+                    : null);
+                const delayTxt = formatStopDelayText(stop);
+                if (liveMs === null && !delayTxt) return null;
+                return (
+                  <div
+                    key={`top-live-${stop.id}`}
+                    className={[
+                      'route-opposite-pill',
+                      'is-top',
+                      `dot-${stop.dotStatus.status}`,
+                      stop.isPredicted ? 'is-predicted' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    style={{ left: `${pct}%` }}
+                  >
+                    <span className="route-opposite-time tabular-nums">
+                      {liveMs !== null
+                        ? `${stop.isPredicted || !positionConfirmed ? 'EST ~' : 'Live '}${formatShortTime(liveMs)}`
+                        : stop.isPredicted || !positionConfirmed
+                          ? 'EST'
+                          : 'Live'}
+                    </span>
+                    {delayTxt && (
+                      <span className={`route-stop-delay dot-${stop.dotStatus.status} tabular-nums`}>
+                        {delayTxt}
+                      </span>
+                    )}
+                  </div>
+                );
+              }
+              const isSelected = selectedStopId === stop.id;
+              const officialTime = formatShortTime(
+                stop.scheduledArrivalMs ?? stop.scheduledDepartureMs
+              );
+              return (
+                <button
+                  key={`top-${stop.id}`}
+                  type="button"
+                  className={[
+                    'route-stop-label',
+                    stop.leg === 'interchange' ? 'is-interchange' : '',
+                    isSelected ? 'is-selected' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  style={{ left: `${pct}%` }}
+                  aria-expanded={isSelected}
+                  onClick={() => onSelectStop(stop.id)}
+                >
+                  <span className="route-stop-code tabular-nums">
+                    {stop.stationCode}
+                    {stop.leg === 'interchange' ? ' ⇄' : ''}
+                  </span>
+                  <span className="route-stop-name">{stop.stationName}</span>
+                  <span className="route-stop-time tabular-nums">
+                    {officialTime ? `SCH ${officialTime}` : 'Pass'}
+                    {stop.haltMinutes ? ` · ${stop.haltMinutes}m` : ''}
+                    {stop.platform ? ` · Platform ${stop.platform}` : ''}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Segmented Horizontal Track + Dots + White Square Train Marker */}
+          <div className="route-track-stage" ref={stageRef}>
+            <div className="route-track" aria-hidden="true">
+              {segments.map((seg) => (
+                <div
+                  key={seg.id}
+                  className={[
+                    'route-segment',
+                    `seg-${seg.colorInfo.status}`,
+                    seg.isUpcoming ? 'is-upcoming' : 'is-passed',
+                  ].join(' ')}
+                  title={`${seg.fromStop.stationCode} → ${seg.toStop.stationCode}: ${seg.colorInfo.label}${seg.extraMinutes !== null ? ` (${formatDurationMinutes(seg.extraMinutes, { signed: true })})` : ''}`}
+                />
+              ))}
+            </div>
+
+            {/* Station Dots */}
+            {stops.map((stop, idx) => {
+              const pct = stopCount > 1 ? (idx / (stopCount - 1)) * 100 : 0;
+              const isMajor =
+                idx === 0 || idx === stopCount - 1 || stop.leg === 'interchange';
+              const isSelected = selectedStopId === stop.id;
+              const schedDisplay = formatMsIst(
+                stop.scheduledArrivalMs ?? stop.scheduledDepartureMs
+              );
+              const liveDisplay = formatMsIst(
+                stop.actualOrPredictedArrivalMs ?? stop.actualOrPredictedDepartureMs
+              );
+
+              return (
+                <button
+                  key={`dot-${stop.id}`}
+                  type="button"
+                  className={[
+                    'route-station-dot',
+                    `dot-${stop.dotStatus.status}`,
+                    isMajor ? 'is-major' : '',
+                    stop.leg === 'interchange' ? 'is-interchange' : '',
+                    isSelected ? 'is-selected' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  style={{ left: `${pct}%` }}
+                  aria-label={`${stop.stationName} (${stop.stationCode}), ${stop.roleLabel}, scheduled ${schedDisplay}${liveDisplay !== '—' ? `, live or predicted ${liveDisplay}` : ''}, status: ${stop.dotStatus.label}`}
+                  aria-expanded={isSelected}
+                  onClick={() => onSelectStop(stop.id)}
+                />
+              );
+            })}
+
+            {/* White Square Block (Current Train Position) */}
+            {trainPercent !== null && (
+              <div
+                className="route-train-carrier"
+                style={{ left: `${trainPercent}%` }}
+                aria-hidden="true"
+              >
+                <div
+                  className={
+                    positionConfirmed
+                      ? 'route-train-square'
+                      : 'route-train-square is-muted'
+                  }
+                  title={positionLabel}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Bottom Alternating Station Labels (odd = station + official time; even = opposite actual time) */}
+          <div className="route-labels-band is-bottom">
+            {stops.map((stop, idx) => {
+              const pct = stopCount > 1 ? (idx / (stopCount - 1)) * 100 : 0;
+              if (idx % 2 === 0) {
+                const schedFallback = stop.scheduledArrivalMs ?? stop.scheduledDepartureMs;
+                const liveMs =
+                  stop.actualOrPredictedArrivalMs ??
+                  stop.actualOrPredictedDepartureMs ??
+                  (schedFallback !== null && stop.liveDelayMinutes !== null
+                    ? schedFallback + stop.liveDelayMinutes * 60_000
+                    : null);
+                const delayTxt = formatStopDelayText(stop);
+                if (liveMs === null && !delayTxt) return null;
+                return (
+                  <div
+                    key={`bot-live-${stop.id}`}
+                    className={[
+                      'route-opposite-pill',
+                      'is-bottom',
+                      `dot-${stop.dotStatus.status}`,
+                      stop.isPredicted ? 'is-predicted' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    style={{ left: `${pct}%` }}
+                  >
+                    <span className="route-opposite-time tabular-nums">
+                      {liveMs !== null
+                        ? `${stop.isPredicted || !positionConfirmed ? 'EST ~' : 'Live '}${formatShortTime(liveMs)}`
+                        : stop.isPredicted || !positionConfirmed
+                          ? 'EST'
+                          : 'Live'}
+                    </span>
+                    {delayTxt && (
+                      <span className={`route-stop-delay dot-${stop.dotStatus.status} tabular-nums`}>
+                        {delayTxt}
+                      </span>
+                    )}
+                  </div>
+                );
+              }
+              const isSelected = selectedStopId === stop.id;
+              const officialTime = formatShortTime(
+                stop.scheduledArrivalMs ?? stop.scheduledDepartureMs
+              );
+              return (
+                <button
+                  key={`bot-${stop.id}`}
+                  type="button"
+                  className={[
+                    'route-stop-label',
+                    stop.leg === 'interchange' ? 'is-interchange' : '',
+                    isSelected ? 'is-selected' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  style={{ left: `${pct}%` }}
+                  aria-expanded={isSelected}
+                  onClick={() => onSelectStop(stop.id)}
+                >
+                  <span className="route-stop-code tabular-nums">
+                    {stop.stationCode}
+                    {stop.leg === 'interchange' ? ' ⇄' : ''}
+                  </span>
+                  <span className="route-stop-name">{stop.stationName}</span>
+                  <span className="route-stop-time tabular-nums">
+                    {officialTime ? `SCH ${officialTime}` : 'Pass'}
+                    {stop.haltMinutes ? ` · ${stop.haltMinutes}m` : ''}
+                    {stop.platform ? ` · Platform ${stop.platform}` : ''}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {(canScrollHorizontally || stopCount > 2) && (
+        <div className="route-slider-row">
+          <label className="route-slider-label" htmlFor={sliderId}>
+            Slide stations ({stopCount})
+          </label>
+          <input
+            id={sliderId}
+            type="range"
+            min={0}
+            max={Math.max(1, maxScrollPx)}
+            step={1}
+            disabled={!canScrollHorizontally}
+            value={canScrollHorizontally ? Math.min(scrollLeftPx, maxScrollPx) : 0}
+            className="route-slider-input"
+            aria-label={`Slide across ${stopCount} route stations`}
+            onChange={(e) => {
+              const next = Math.max(0, Math.min(maxScrollPx, Number(e.target.value)));
+              setScrollLeftPx(next);
+              const el = scrollerRef.current;
+              if (el) {
+                el.scrollLeft = next;
+              }
+            }}
+          />
+        </div>
+      )}
+    </>
+  );
 }
 
 export function UnifiedRouteGauge({
@@ -62,9 +419,7 @@ export function UnifiedRouteGauge({
 }: UnifiedRouteGaugeProps) {
   const [showAllStops, setShowAllStops] = useState(false);
   const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
-  const [sliderValue, setSliderValue] = useState(0);
-  const [canScrollHorizontally, setCanScrollHorizontally] = useState(false);
-  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const [activeLeg, setActiveLeg] = useState<'leg1' | 'leg2'>('leg1');
 
   const model = useMemo(
     () =>
@@ -96,61 +451,103 @@ export function UnifiedRouteGauge({
     ]
   );
 
-  // Auto-scroll horizontally toward the white square train marker when route or train position updates
-  useEffect(() => {
-    const el = scrollerRef.current;
-    if (!el || el.scrollWidth <= el.clientWidth) return;
-    const targetCenter = (model.trainPercent / 100) * el.scrollWidth;
-    const desiredLeft = Math.max(0, targetCenter - el.clientWidth / 2);
-    const reducedMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    el.scrollTo({
-      left: desiredLeft,
-      behavior: reducedMotion ? 'auto' : 'smooth',
-    });
-  }, [model.trainPercent, model.visibleStops.length, trip.tripId]);
+  // Split visible stops & segments into two separate journeys:
+  // 1) Origin -> Interchange (Leg 1 stops at interchange)
+  // 2) Interchange -> Destination (Leg 2 starts at interchange)
+  const { leg1Stops, leg1Segments, leg1TrainPct, leg2Stops, leg2Segments, leg2TrainPct } =
+    useMemo(() => {
+      const interIdx = model.visibleStops.findIndex((s) => s.leg === 'interchange');
+      if (interIdx === -1) {
+        return {
+          leg1Stops: model.visibleStops,
+          leg1Segments: model.segments,
+          leg1TrainPct: model.trainPercent,
+          leg2Stops: [] as RouteStopPoint[],
+          leg2Segments: [] as RouteSegment[],
+          leg2TrainPct: null as number | null,
+        };
+      }
+
+      const interStop = model.visibleStops[interIdx];
+      const leg1EndStop: RouteStopPoint = {
+        ...interStop,
+        id: `${interStop.id}-leg1-end`,
+        roleLabel: 'Change station (Leg 1 arrival)',
+      };
+      const nextLeg2Stop = model.visibleStops[interIdx + 1];
+      const leg2HasOwnLive =
+        evaluation.leg2ObservationState !== 'unavailable' ||
+        (nextLeg2Stop !== undefined && nextLeg2Stop.liveDelayMinutes !== null);
+      const leg2InterDelay = leg2HasOwnLive
+        ? (leg2Observation?.delayMinutes ?? nextLeg2Stop?.liveDelayMinutes ?? null)
+        : null;
+      const leg2InterDepMs =
+        leg2InterDelay !== null && interStop.scheduledDepartureMs !== null
+          ? interStop.scheduledDepartureMs + leg2InterDelay * 60_000
+          : null;
+
+      const leg2StartStop: RouteStopPoint = {
+        ...interStop,
+        id: `${interStop.id}-leg2-start`,
+        roleLabel: 'Change station (Leg 2 departure)',
+        scheduledArrivalMs: null,
+        actualOrPredictedArrivalMs: null,
+        actualOrPredictedDepartureMs: leg2InterDepMs,
+        liveDelayMinutes: leg2InterDelay,
+        isPredicted: leg2InterDelay !== null,
+        dotStatus: getSegmentColor(leg2InterDelay),
+      };
+
+      const l1Stops = [...model.visibleStops.slice(0, interIdx), leg1EndStop];
+      const l2Stops = [leg2StartStop, ...model.visibleStops.slice(interIdx + 1)];
+
+      const l1Segs = model.segments
+        .filter((s) => s.leg === 'leg1')
+        .map((s) => (s.toStop.id === interStop.id ? { ...s, toStop: leg1EndStop } : s));
+      const l2Segs = model.segments
+        .filter((s) => s.leg === 'leg2')
+        .map((s) => (s.fromStop.id === interStop.id ? { ...s, fromStop: leg2StartStop } : s));
+
+      const totalCount = model.visibleStops.length;
+      const interPct = totalCount > 1 ? (interIdx / (totalCount - 1)) * 100 : 50;
+
+      let l1Pct: number | null = null;
+      let l2Pct: number | null = null;
+      if (model.trainPercent <= interPct && interPct > 0) {
+        l1Pct = Math.max(0, Math.min(100, (model.trainPercent / interPct) * 100));
+      } else if (interPct < 100) {
+        l2Pct = Math.max(0, Math.min(100, ((model.trainPercent - interPct) / (100 - interPct)) * 100));
+      }
+
+      return {
+        leg1Stops: l1Stops,
+        leg1Segments: l1Segs,
+        leg1TrainPct: l1Pct,
+        leg2Stops: l2Stops,
+        leg2Segments: l2Segs,
+        leg2TrainPct: l2Pct,
+      };
+    }, [model]);
+
+  const allSplitStops = useMemo(() => [...leg1Stops, ...leg2Stops], [leg1Stops, leg2Stops]);
+  const allSplitSegments = useMemo(
+    () => [...leg1Segments, ...leg2Segments],
+    [leg1Segments, leg2Segments]
+  );
 
   const selectedStop: RouteStopPoint | null = useMemo(() => {
     if (!selectedStopId) return null;
-    return model.visibleStops.find((s) => s.id === selectedStopId) ?? null;
-  }, [model.visibleStops, selectedStopId]);
+    return allSplitStops.find((s) => s.id === selectedStopId) ?? null;
+  }, [allSplitStops, selectedStopId]);
 
   const selectedSegment = useMemo(() => {
     if (!selectedStop) return null;
-    return model.segments.find((seg) => seg.toStop.id === selectedStop.id) ?? null;
-  }, [model.segments, selectedStop]);
+    return allSplitSegments.find((seg) => seg.toStop.id === selectedStop.id) ?? null;
+  }, [allSplitSegments, selectedStop]);
 
-  const stopCount = model.visibleStops.length;
-  const minTrackWidthPx = Math.max(320, Math.max(1, stopCount - 1) * 136 + 124);
-  const interchangeIndex = model.visibleStops.findIndex((s) => s.leg === 'interchange');
-  const interchangePct =
-    stopCount > 1 && interchangeIndex !== -1 ? (interchangeIndex / (stopCount - 1)) * 100 : null;
-
-  const syncScrollState = () => {
-    const el = scrollerRef.current;
-    if (!el) return;
-    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
-    const scrollable = maxScroll > 4;
-    setCanScrollHorizontally(scrollable);
-    setSliderValue(scrollable ? Math.round((el.scrollLeft / maxScroll) * 1000) : 0);
+  const handleToggleStop = (id: string) => {
+    setSelectedStopId((curr) => (curr === id ? null : id));
   };
-
-  useEffect(() => {
-    const el = scrollerRef.current;
-    if (!el) return;
-    syncScrollState();
-    const observer =
-      typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(() => syncScrollState())
-        : null;
-    observer?.observe(el);
-    window.addEventListener('resize', syncScrollState);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', syncScrollState);
-    };
-  }, [stopCount, minTrackWidthPx, showAllStops, model.hasFetchedApiStops, trip.tripId]);
 
   return (
     <div className="margin-gauge" aria-live="polite">
@@ -201,213 +598,63 @@ export function UnifiedRouteGauge({
         <span className="legend-chip legend-train">■ Train position</span>
       </div>
 
-      {/* Horizontal Scrollable Integrated Route & Stoppage Track */}
-      <div
-        ref={scrollerRef}
-        className={canScrollHorizontally ? 'route-gauge-scroller has-slider' : 'route-gauge-scroller'}
-        role="region"
-        tabIndex={0}
-        aria-label={`Route stoppage bar from ${trip.origin} through ${trip.interchange} to ${trip.destination}. ${model.positionLabel}.`}
-        onScroll={syncScrollState}
-      >
-        <div
-          className="route-gauge-inner"
-          style={{ minWidth: stopCount > 3 ? `${minTrackWidthPx}px` : '100%' }}
-        >
-          {/* Top Alternating Station Labels (even indices: 0, 2, 4...) */}
-          <div className="route-labels-band is-top">
-            {model.visibleStops.map((stop, idx) => {
-              if (idx % 2 !== 0) return null;
-              const pct = stopCount > 1 ? (idx / (stopCount - 1)) * 100 : 0;
-              const isSelected = selectedStop?.id === stop.id;
-              const timeDisplay = formatShortTime(
-                stop.actualOrPredictedArrivalMs ??
-                  stop.actualOrPredictedDepartureMs ??
-                  stop.scheduledArrivalMs ??
-                  stop.scheduledDepartureMs
-              );
-              return (
-                <button
-                  key={`top-${stop.id}`}
-                  type="button"
-                  className={[
-                    'route-stop-label',
-                    stop.leg === 'interchange' ? 'is-interchange' : '',
-                    isSelected ? 'is-selected' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                  style={{ left: `${pct}%` }}
-                  aria-expanded={isSelected}
-                  onClick={() =>
-                    setSelectedStopId((curr) => (curr === stop.id ? null : stop.id))
-                  }
-                >
-                  <span className="route-stop-code tabular-nums">
-                    {stop.stationCode}
-                    {stop.leg === 'interchange' ? ' ⇄' : ''}
-                  </span>
-                  <span className="route-stop-name">{stop.stationName}</span>
-                  <span className="route-stop-time tabular-nums">
-                    {timeDisplay}
-                    {stop.haltMinutes ? ` · ${stop.haltMinutes}m` : ''}
-                    {stop.platform ? ` · Platform ${stop.platform}` : ''}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Segmented Horizontal Track + Dots + White Square Train Marker */}
-          <div className="route-track-stage">
-            <div className="route-track" aria-hidden="true">
-              {model.segments.map((seg) => (
-                <div
-                  key={seg.id}
-                  className={[
-                    'route-segment',
-                    `seg-${seg.colorInfo.status}`,
-                    seg.isUpcoming ? 'is-upcoming' : 'is-passed',
-                  ].join(' ')}
-                  title={`${seg.fromStop.stationCode} → ${seg.toStop.stationCode}: ${seg.colorInfo.label}${seg.extraMinutes !== null ? ` (${formatDurationMinutes(seg.extraMinutes, { signed: true })})` : ''}`}
-                />
-              ))}
-            </div>
-
-            {/* Prominent Interchange Boundary Marker */}
-            {interchangePct !== null && (
-              <div
-                className="route-interchange-pin"
-                style={{ left: `${interchangePct}%` }}
-                aria-hidden="true"
-              />
-            )}
-
-            {/* Station Dots */}
-            {model.visibleStops.map((stop, idx) => {
-              const pct = stopCount > 1 ? (idx / (stopCount - 1)) * 100 : 0;
-              const isMajor =
-                idx === 0 || idx === stopCount - 1 || stop.leg === 'interchange';
-              const isSelected = selectedStop?.id === stop.id;
-              const schedDisplay = formatMsIst(
-                stop.scheduledArrivalMs ?? stop.scheduledDepartureMs
-              );
-              const liveDisplay = formatMsIst(
-                stop.actualOrPredictedArrivalMs ?? stop.actualOrPredictedDepartureMs
-              );
-
-              return (
-                <button
-                  key={`dot-${stop.id}`}
-                  type="button"
-                  className={[
-                    'route-station-dot',
-                    `dot-${stop.dotStatus.status}`,
-                    isMajor ? 'is-major' : '',
-                    stop.leg === 'interchange' ? 'is-interchange' : '',
-                    isSelected ? 'is-selected' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                  style={{ left: `${pct}%` }}
-                  aria-label={`${stop.stationName} (${stop.stationCode}), ${stop.roleLabel}, scheduled ${schedDisplay}${liveDisplay !== '—' ? `, live or predicted ${liveDisplay}` : ''}, status: ${stop.dotStatus.label}`}
-                  aria-expanded={isSelected}
-                  onClick={() =>
-                    setSelectedStopId((curr) => (curr === stop.id ? null : stop.id))
-                  }
-                />
-              );
-            })}
-
-            {/* White Square Block (Current Train Position) using compositor-only transform */}
-            <div
-              className="route-train-carrier"
-              style={{ transform: `translateX(${model.trainPercent}%)` }}
-              aria-hidden="true"
-            >
-              <div
-                className={
-                  model.positionConfirmed
-                    ? 'route-train-square'
-                    : 'route-train-square is-muted'
-                }
-                title={model.positionLabel}
-              />
-            </div>
-          </div>
-
-          {/* Bottom Alternating Station Labels (odd indices: 1, 3, 5...) */}
-          <div className="route-labels-band is-bottom">
-            {model.visibleStops.map((stop, idx) => {
-              if (idx % 2 === 0) return null;
-              const pct = stopCount > 1 ? (idx / (stopCount - 1)) * 100 : 0;
-              const isSelected = selectedStop?.id === stop.id;
-              const timeDisplay = formatShortTime(
-                stop.actualOrPredictedArrivalMs ??
-                  stop.actualOrPredictedDepartureMs ??
-                  stop.scheduledArrivalMs ??
-                  stop.scheduledDepartureMs
-              );
-              return (
-                <button
-                  key={`bot-${stop.id}`}
-                  type="button"
-                  className={[
-                    'route-stop-label',
-                    stop.leg === 'interchange' ? 'is-interchange' : '',
-                    isSelected ? 'is-selected' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                  style={{ left: `${pct}%` }}
-                  aria-expanded={isSelected}
-                  onClick={() =>
-                    setSelectedStopId((curr) => (curr === stop.id ? null : stop.id))
-                  }
-                >
-                  <span className="route-stop-code tabular-nums">
-                    {stop.stationCode}
-                    {stop.leg === 'interchange' ? ' ⇄' : ''}
-                  </span>
-                  <span className="route-stop-name">{stop.stationName}</span>
-                  <span className="route-stop-time tabular-nums">
-                    {timeDisplay}
-                    {stop.haltMinutes ? ` · ${stop.haltMinutes}m` : ''}
-                    {stop.platform ? ` · Platform ${stop.platform}` : ''}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {/* Horizontal Station Slider when route overflows container */}
-      {canScrollHorizontally && (
-        <div className="route-slider-row">
-          <label className="route-slider-label" htmlFor="route-station-slider">
-            Slide stations ({stopCount})
-          </label>
-          <input
-            id="route-station-slider"
-            type="range"
-            min={0}
-            max={1000}
-            step={1}
-            value={sliderValue}
-            className="route-slider-input"
-            aria-label={`Slide across ${stopCount} route stations`}
-            onChange={(e) => {
-              const next = Number(e.target.value);
-              setSliderValue(next);
-              const el = scrollerRef.current;
-              if (el) {
-                const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
-                el.scrollLeft = (next / 1000) * maxScroll;
-              }
-            }}
+      {/* Sliding Leg 1 / Leg 2 switcher above station window */}
+      {leg2Stops.length >= 2 && (
+        <div className="leg-switch-wrap" role="tablist" aria-label="Choose journey leg">
+          <div
+            className={activeLeg === 'leg2' ? 'leg-switch-thumb is-leg2' : 'leg-switch-thumb'}
+            aria-hidden="true"
           />
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeLeg === 'leg1'}
+            className={activeLeg === 'leg1' ? 'leg-switch-btn is-active' : 'leg-switch-btn'}
+            onClick={() => setActiveLeg('leg1')}
+          >
+            Leg 1 · {trip.origin} → {trip.interchange}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeLeg === 'leg2'}
+            className={activeLeg === 'leg2' ? 'leg-switch-btn is-active' : 'leg-switch-btn'}
+            onClick={() => setActiveLeg('leg2')}
+          >
+            Leg 2 · {trip.interchange} → {trip.destination}
+          </button>
         </div>
+      )}
+
+      {/* Active Leg Station Window with pixel-accurate slider */}
+      {activeLeg === 'leg1' || leg2Stops.length < 2 ? (
+        <LegRouteTrack
+          key="leg1"
+          ariaLabel={`First train route from ${trip.origin} to ${trip.interchange}.`}
+          stops={leg1Stops}
+          segments={leg1Segments}
+          trainPercent={leg1TrainPct}
+          positionConfirmed={model.positionConfirmed}
+          positionLabel={model.positionLabel}
+          selectedStopId={selectedStopId}
+          onSelectStop={handleToggleStop}
+          sliderId="route-station-slider-leg1"
+          tripKey={`${trip.tripId}-leg1`}
+        />
+      ) : (
+        <LegRouteTrack
+          key="leg2"
+          ariaLabel={`Second train route from ${trip.interchange} to ${trip.destination}.`}
+          stops={leg2Stops}
+          segments={leg2Segments}
+          trainPercent={leg2TrainPct}
+          positionConfirmed={model.positionConfirmed}
+          positionLabel={model.positionLabel}
+          selectedStopId={selectedStopId}
+          onSelectStop={handleToggleStop}
+          sliderId="route-station-slider-leg2"
+          tripKey={`${trip.tripId}-leg2`}
+        />
       )}
 
       {/* Interchange Transfer Summary & Missing Intermediate Stops Note */}
@@ -441,7 +688,17 @@ export function UnifiedRouteGauge({
             <div className="controls-row">
               <strong className="mono">{selectedStop.stationCode}</strong>
               <span>{selectedStop.stationName}</span>
-              <span className={`legend-chip legend-${selectedStop.dotStatus.status === 'on_time' ? 'on-time' : selectedStop.dotStatus.status === 'little_late' ? 'little-late' : selectedStop.dotStatus.status === 'very_late' ? 'very-late' : 'no-data'}`}>
+              <span
+                className={`legend-chip legend-${
+                  selectedStop.dotStatus.status === 'on_time'
+                    ? 'on-time'
+                    : selectedStop.dotStatus.status === 'little_late'
+                      ? 'little-late'
+                      : selectedStop.dotStatus.status === 'very_late'
+                        ? 'very-late'
+                        : 'no-data'
+                }`}
+              >
                 {selectedStop.dotStatus.label}
               </span>
             </div>

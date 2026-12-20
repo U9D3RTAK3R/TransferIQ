@@ -24,6 +24,7 @@ import {
   fetchCorridorSchedules,
   fetchScheduleShard,
   loadDataMeetCatalog,
+  setBackendCatalogAvailability,
   type StaticCatalogSummary,
 } from './data/static-catalog-client';
 import {
@@ -50,8 +51,28 @@ import {
   saveLastConnectedAt,
   syncTripToBackend,
 } from './api/client';
+import type { TripPackViewModel } from './contracts';
+import {
+  checkServerHealth,
+  completeTrip as completeServerTrip,
+  createTrip as createServerTrip,
+  getRememberedPhone,
+  getTripPack as getServerTripPack,
+  optInSms,
+  optOutSms,
+  setRememberedPhone,
+  updateTripPreferences,
+} from './api/server-client';
+import {
+  clearAction,
+  enqueueAction,
+  loadPendingActions,
+  savePendingActions,
+  type PendingAction,
+} from './offline-queue';
 import { SearchableCombobox, StationCombobox } from './components/StationCombobox';
 import { CelebrationBurst, type CelebrationBurstHandle } from './components/CelebrationBurst';
+import { LoadingScreen } from './components/LoadingScreen';
 import { UnifiedRouteGauge } from './components/UnifiedRouteGauge';
 import {
   buildConnectionAlertCopy,
@@ -311,6 +332,239 @@ interface InAppAlert {
   message: string;
 }
 
+function addDaysToYyyyMmDd(dateStr: string, days: number): string {
+  const p = parseYyyyMmDd(dateStr);
+  const dt = new Date(Date.UTC(p.year, p.month, p.day + days));
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function TimePickerField({
+  id,
+  label,
+  value,
+  dateValue,
+  minDateStr,
+  todayDateStr,
+  subLabel,
+  onChange,
+  onDateChange,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  dateValue: string;
+  minDateStr?: string;
+  todayDateStr: string;
+  subLabel?: string | null;
+  onChange: (hhmm: string) => void;
+  onDateChange: (dateStr: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [calMonth, setCalMonth] = useState(() => {
+    const p = parseYyyyMmDd(dateValue || todayDateStr);
+    return { year: p.year, month: p.month };
+  });
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const p = parseYyyyMmDd(dateValue || todayDateStr);
+    setCalMonth({ year: p.year, month: p.month });
+  }, [open, dateValue, todayDateStr]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  const parsed = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+  const selectedHour = parsed ? parsed[1].padStart(2, '0') : '06';
+  const selectedMinute = parsed ? parsed[2].padStart(2, '0') : '00';
+  const hours = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
+  const minutes = ['00', '05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55'];
+
+  const firstWeekday = new Date(Date.UTC(calMonth.year, calMonth.month, 1)).getUTCDay();
+  const daysInMonth = new Date(Date.UTC(calMonth.year, calMonth.month + 1, 0)).getUTCDate();
+  const calCells: Array<{ day: number; dateStr: string } | null> = [];
+  for (let i = 0; i < firstWeekday; i += 1) calCells.push(null);
+  for (let d = 1; d <= daysInMonth; d += 1) {
+    const ds = `${calMonth.year}-${String(calMonth.month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    calCells.push({ day: d, dateStr: ds });
+  }
+
+  return (
+    <div className="date-picker-field" ref={wrapRef}>
+      <span className="field-label-text" id={`${id}-label`}>
+        {label}
+      </span>
+      <button
+        type="button"
+        id={id}
+        className="date-trigger"
+        aria-labelledby={`${id}-label`}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <span className="tabular-nums">
+          {value ? `${value} IST · ${formatDisplayDate(dateValue || todayDateStr, todayDateStr)}` : `Select date & time`}
+        </span>
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="3" y="4" width="18" height="18" rx="2" />
+          <line x1="16" y1="2" x2="16" y2="6" />
+          <line x1="8" y1="2" x2="8" y2="6" />
+          <line x1="3" y1="10" x2="21" y2="10" />
+        </svg>
+      </button>
+      {subLabel && <span className="helper-text tabular-nums">{subLabel}</span>}
+
+      {open && (
+        <div className="calendar-popover" role="dialog" aria-label={`Choose ${label}`}>
+          <div className="calendar-header">
+            <button
+              type="button"
+              className="calendar-nav-btn"
+              aria-label="Previous month"
+              onClick={() =>
+                setCalMonth((prev) => {
+                  const s = new Date(Date.UTC(prev.year, prev.month - 1, 1));
+                  return { year: s.getUTCFullYear(), month: s.getUTCMonth() };
+                })
+              }
+            >
+              &lt;
+            </button>
+            <span className="calendar-month-title tabular-nums">
+              {MONTH_NAMES[calMonth.month]} {calMonth.year}
+            </span>
+            <button
+              type="button"
+              className="calendar-nav-btn"
+              aria-label="Next month"
+              onClick={() =>
+                setCalMonth((prev) => {
+                  const s = new Date(Date.UTC(prev.year, prev.month + 1, 1));
+                  return { year: s.getUTCFullYear(), month: s.getUTCMonth() };
+                })
+              }
+            >
+              &gt;
+            </button>
+          </div>
+
+          <div className="calendar-weekdays" aria-hidden="true">
+            <span>Su</span><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span>
+          </div>
+
+          <div className="calendar-grid">
+            {calCells.map((cell, idx) =>
+              cell === null ? (
+                <span key={`empty-${idx}`} className="calendar-cell-empty" />
+              ) : (
+                <button
+                  type="button"
+                  key={cell.dateStr}
+                  className={[
+                    'calendar-day',
+                    cell.dateStr === dateValue ? 'is-selected' : '',
+                    cell.dateStr === todayDateStr ? 'is-today' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  aria-pressed={cell.dateStr === dateValue}
+                  onClick={() => onDateChange(cell.dateStr)}
+                >
+                  {cell.day}
+                </button>
+              )
+            )}
+          </div>
+
+          <div className="calendar-header" style={{ marginTop: 'var(--space-2)' }}>
+            <span className="calendar-month-title">Hour (IST)</span>
+            <span className="calendar-month-title tabular-nums">
+              {selectedHour}:{selectedMinute}
+            </span>
+          </div>
+          <div className="time-grid-hours">
+            {hours.map((hh) => (
+              <button
+                type="button"
+                key={hh}
+                className={['calendar-day', hh === selectedHour ? 'is-selected' : '']
+                  .filter(Boolean)
+                  .join(' ')}
+                aria-pressed={hh === selectedHour}
+                onClick={() => onChange(`${hh}:${selectedMinute}`)}
+              >
+                {hh}
+              </button>
+            ))}
+          </div>
+
+          <div className="calendar-header" style={{ marginTop: 'var(--space-2)' }}>
+            <span className="calendar-month-title">Minute</span>
+            <input
+              type="number"
+              min={0}
+              max={59}
+              aria-label="Exact minute"
+              value={Number(selectedMinute)}
+              onChange={(e) => {
+                const n = Math.max(0, Math.min(59, Number(e.target.value) || 0));
+                onChange(`${selectedHour}:${String(n).padStart(2, '0')}`);
+              }}
+              style={{ width: 64, minHeight: 30, padding: '2px 6px', fontSize: '0.75rem' }}
+            />
+          </div>
+          <div className="time-grid-minutes">
+            {minutes.map((mm) => (
+              <button
+                type="button"
+                key={mm}
+                className={['calendar-day', mm === selectedMinute ? 'is-selected' : '']
+                  .filter(Boolean)
+                  .join(' ')}
+                aria-pressed={mm === selectedMinute}
+                onClick={() => {
+                  onChange(`${selectedHour}:${mm}`);
+                  setOpen(false);
+                }}
+              >
+                :{mm}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function App() {
   const todayDateStr = useMemo(() => getTodayIstDateString(), []);
   const [travelDate, setTravelDate] = useState<string>(todayDateStr);
@@ -328,6 +582,8 @@ export function App() {
   const [leg2TrainNo, setLeg2TrainNo] = useState('');
   const [leg1DepartureTime, setLeg1DepartureTime] = useState('');
   const [leg2DepartureTime, setLeg2DepartureTime] = useState('');
+  const [leg1DepartureDate, setLeg1DepartureDate] = useState('');
+  const [leg2DepartureDate, setLeg2DepartureDate] = useState('');
 
   // Real browser connectivity & live API state
   const liveConfig = useMemo(() => getLiveFeedConfig(), []);
@@ -359,6 +615,17 @@ export function App() {
   const [cachedPack, setCachedPack] = useState<OfflineJourneyPack | null>(null);
   const [alertHistory, setAlertHistory] = useState<AlertHistoryEntry[]>(() => loadAlertHistory());
 
+  // Server-driven trip pack, SMS alerts, and offline mutation queue
+  const [serverPack, setServerPack] = useState<TripPackViewModel | null>(null);
+  const [serverHealthy, setServerHealthy] = useState<boolean | null>(null);
+  const [smsEnabled, setSmsEnabled] = useState(false);
+  const [phone, setPhone] = useState(() => getRememberedPhone());
+  const [rememberPhone, setRememberPhone] = useState(() => Boolean(getRememberedPhone()));
+  const [smsBusy, setSmsBusy] = useState(false);
+  const [smsMessage, setSmsMessage] = useState<string | null>(null);
+  const [pendingActions, setPendingActions] = useState<PendingAction[]>(() => loadPendingActions());
+  const serverSyncKeyRef = useRef('');
+
   // Static DataMeet CC0 railway timetable catalog (stations & schedules)
   const [fullCatalog, setFullCatalog] = useState<StaticCatalogSummary | null>(null);
   const [staticLeg1Schedule, setStaticLeg1Schedule] = useState<Awaited<ReturnType<typeof fetchScheduleShard>>>(null);
@@ -377,11 +644,13 @@ export function App() {
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
 
   const celebrationRef = useRef<CelebrationBurstHandle | null>(null);
-  const alertCardRef = useRef<HTMLElement | null>(null);
+  const [openTopbarPanel, setOpenTopbarPanel] = useState<'alerts' | 'history' | null>(null);
   const dynamicAlertStateRef = useRef<TripAlertState | null>(null);
   const lastAutoAlertSignalRef = useRef('');
   const lastAutoSuppressedLogRef = useRef('');
+  const [isLoadingScreenDone, setIsLoadingScreenDone] = useState(false);
   const lastVerdictStateRef = useRef<'none' | 'non_safe' | 'safe'>('none');
+  const hasCelebratedThisLoadRef = useRef(false);
   const [isScreenShaking, setIsScreenShaking] = useState(false);
   const [isRedFlashing, setIsRedFlashing] = useState(false);
   const lastIncorrectOrderKeyRef = useRef('');
@@ -414,6 +683,26 @@ export function App() {
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [isCalendarOpen]);
+
+  useEffect(() => {
+    if (!openTopbarPanel) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.('.topbar-panel, .topbar-menu-trigger')) return;
+      setOpenTopbarPanel(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpenTopbarPanel(null);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openTopbarPanel]);
 
   const calendarCells = useMemo(
     () => buildCalendarGrid(calendarMonth.year, calendarMonth.month),
@@ -455,6 +744,55 @@ export function App() {
       setIsLoadingCatalog(false);
     }
   };
+
+  // Check backend /api/health and auto-restore active non-expired trip on cold reload
+  useEffect(() => {
+    void checkServerHealth()
+      .then((res) => {
+        const ok = Boolean(res.ok);
+        setServerHealthy(ok);
+        setBackendCatalogAvailability(ok);
+      })
+      .catch(() => {
+        setServerHealthy(false);
+        setBackendCatalogAvailability(false);
+      });
+
+    try {
+      const raw = localStorage.getItem('transferiq:last_pack_v2');
+      if (!raw) return;
+      const saved = JSON.parse(raw) as TripPackViewModel;
+      if (
+        saved?.trip?.status === 'ACTIVE' &&
+        Date.parse(saved.trip.expiresAtIso) > Date.now()
+      ) {
+        setServerPack(saved);
+        setSmsEnabled(Boolean(saved.notificationState?.enabled));
+        setOrigin((prev) => prev || saved.trip.origin);
+        setInterchange((prev) => prev || saved.trip.interchange);
+        setDestination((prev) => prev || saved.trip.destination);
+        setTravelDate(saved.trip.travelDate);
+        setLeg1TrainNo((prev) => prev || saved.trip.leg1.trainNumber);
+        setLeg2TrainNo((prev) => prev || saved.trip.leg2.trainNumber);
+        const l1Ist = new Date(Date.parse(saved.trip.leg1.scheduledDepartureIso) + 330 * 60_000);
+        const l2Ist = new Date(Date.parse(saved.trip.leg2.scheduledDepartureIso) + 330 * 60_000);
+        setLeg1DepartureDate(
+          `${l1Ist.getUTCFullYear()}-${String(l1Ist.getUTCMonth() + 1).padStart(2, '0')}-${String(l1Ist.getUTCDate()).padStart(2, '0')}`
+        );
+        setLeg1DepartureTime(
+          `${String(l1Ist.getUTCHours()).padStart(2, '0')}:${String(l1Ist.getUTCMinutes()).padStart(2, '0')}`
+        );
+        setLeg2DepartureDate(
+          `${l2Ist.getUTCFullYear()}-${String(l2Ist.getUTCMonth() + 1).padStart(2, '0')}-${String(l2Ist.getUTCDate()).padStart(2, '0')}`
+        );
+        setLeg2DepartureTime(
+          `${String(l2Ist.getUTCHours()).padStart(2, '0')}:${String(l2Ist.getUTCMinutes()).padStart(2, '0')}`
+        );
+      }
+    } catch {
+      /* ignore corrupt cache */
+    }
+  }, []);
 
   // Load DataMeet CC0 station & train catalog on startup
   useEffect(() => {
@@ -738,6 +1076,47 @@ export function App() {
       (leg1TrainNo && leg2TrainNo && leg1TrainNo === leg2TrainNo)
   );
 
+  // Only reset Leg 1 override when Travel date changes; keep Leg 2 independent for multi-day layovers
+  useEffect(() => {
+    setLeg1DepartureDate('');
+  }, [travelDate]);
+
+  const l1EffectiveDateStr = useMemo(() => {
+    if (leg1DepartureDate) return leg1DepartureDate;
+    const l1Board =
+      staticLeg1Schedule?.stops.find((s) => s.stationCode === origin) ?? staticLeg1Schedule?.stops[0];
+    return addDaysToYyyyMmDd(travelDate, l1Board?.dayOffset ?? 0);
+  }, [leg1DepartureDate, staticLeg1Schedule, origin, travelDate]);
+
+  const l1ArrivalInfo = useMemo(() => {
+    const l1Board =
+      staticLeg1Schedule?.stops.find((s) => s.stationCode === origin) ?? staticLeg1Schedule?.stops[0];
+    const l1Alight =
+      staticLeg1Schedule?.stops.find((s) => s.stationCode === interchange) ??
+      staticLeg1Schedule?.stops[staticLeg1Schedule.stops.length - 1];
+    const daySpan = l1Board && l1Alight ? Math.max(0, l1Alight.dayOffset - l1Board.dayOffset) : 0;
+    return {
+      dateStr: addDaysToYyyyMmDd(l1EffectiveDateStr, daySpan),
+      hhmm: l1Alight?.scheduledArrival ?? l1Alight?.scheduledDeparture ?? '11:20',
+    };
+  }, [l1EffectiveDateStr, staticLeg1Schedule, origin, interchange]);
+
+  const l2EffectiveDateStr = useMemo(() => {
+    if (leg2DepartureDate) return leg2DepartureDate;
+    const l2Board =
+      staticLeg2Schedule?.stops.find((s) => s.stationCode === interchange) ??
+      staticLeg2Schedule?.stops[0];
+    const l2DepHhMm =
+      (/^([01]\d|2[0-3]):[0-5]\d$/.test(leg2DepartureTime) ? leg2DepartureTime : null) ??
+      l2Board?.scheduledDeparture ??
+      '12:10';
+    // Smart default: if Leg 2 departs at an earlier clock time than Leg 1 arrives, default to the next day
+    if (l2DepHhMm < l1ArrivalInfo.hhmm) {
+      return addDaysToYyyyMmDd(l1ArrivalInfo.dateStr, 1);
+    }
+    return l1ArrivalInfo.dateStr;
+  }, [leg2DepartureDate, staticLeg2Schedule, interchange, leg2DepartureTime, l1ArrivalInfo]);
+
   // Build canonical Trip only from verified static DataMeet train schedules (never demo fixtures)
   const trip: Trip | null = useMemo(() => {
     if (
@@ -774,6 +1153,9 @@ export function App() {
       ? leg2DepartureTime
       : (l2Board.scheduledDeparture ?? '12:10');
 
+    const l1EffectiveDate = l1EffectiveDateStr;
+    const l2EffectiveDate = l2EffectiveDateStr;
+
     return {
       tripId: `trip-${origin}-${interchange}-${destination}-${travelDate}`,
       origin,
@@ -786,14 +1168,14 @@ export function App() {
         boardingStation: l1Board.stationCode,
         alightingStation: l1Alight.stationCode,
         scheduledDepartureIso: buildIstIsoTimestamp(
-          travelDate,
+          l1EffectiveDate,
           l1DepartureHhMm,
-          l1Board.dayOffset
+          0
         ),
         scheduledArrivalIso: buildIstIsoTimestamp(
-          travelDate,
+          l1EffectiveDate,
           l1Alight.scheduledArrival ?? '11:20',
-          l1Alight.dayOffset
+          Math.max(0, l1Alight.dayOffset - l1Board.dayOffset)
         ),
         platform: l1Alight.platform,
       },
@@ -803,14 +1185,14 @@ export function App() {
         boardingStation: l2Board.stationCode,
         alightingStation: l2Alight.stationCode,
         scheduledDepartureIso: buildIstIsoTimestamp(
-          travelDate,
+          l2EffectiveDate,
           l2DepartureHhMm,
-          l2Board.dayOffset
+          0
         ),
         scheduledArrivalIso: buildIstIsoTimestamp(
-          travelDate,
+          l2EffectiveDate,
           l2Alight.scheduledArrival ?? '13:45',
-          l2Alight.dayOffset
+          Math.max(0, l2Alight.dayOffset - l2Board.dayOffset)
         ),
         platform: l2Board.platform,
       },
@@ -834,6 +1216,10 @@ export function App() {
     travelDate,
     leg1DepartureTime,
     leg2DepartureTime,
+    leg1DepartureDate,
+    leg2DepartureDate,
+    l1EffectiveDateStr,
+    l2EffectiveDateStr,
     interchangeMeta,
     staticLeg1Schedule,
     staticLeg2Schedule,
@@ -847,13 +1233,20 @@ export function App() {
 
   const areAllTrainIdentitiesReady = Boolean(
     trip &&
-      !isLeg1AfterLeg2 &&
       !hasRouteConflict &&
       /^\d{4}-\d{2}-\d{2}$/.test(travelDate) &&
       leg1TrainNo &&
       leg2TrainNo &&
       /^([01]\d|2[0-3]):[0-5]\d$/.test(leg1DepartureTime) &&
       /^([01]\d|2[0-3]):[0-5]\d$/.test(leg2DepartureTime)
+  );
+
+  const [committedSearchKey, setCommittedSearchKey] = useState('');
+  const currentSearchKey = areAllTrainIdentitiesReady
+    ? `${origin}|${interchange}|${destination}|${travelDate}|${leg1TrainNo}|${leg2TrainNo}|${leg1DepartureTime}|${leg2DepartureTime}`
+    : '';
+  const isSearchCommitted = Boolean(
+    areAllTrainIdentitiesReady && committedSearchKey === currentSearchKey
   );
 
   const nowIso = useMemo(() => new Date(nowTickMs).toISOString(), [nowTickMs]);
@@ -886,9 +1279,9 @@ export function App() {
     };
   }, []);
 
-  // Fetch live Leg 1 + Leg 2 train observations sequentially only after all train identities are entered
+  // Fetch live Leg 1 + Leg 2 train observations ONLY on manual Search / Reload click
   useEffect(() => {
-    if (!areAllTrainIdentitiesReady) {
+    if (!areAllTrainIdentitiesReady || liveRefreshTick === 0) {
       setIsFetchingLive(false);
       return;
     }
@@ -961,12 +1354,14 @@ export function App() {
       try {
         try {
           const leg1Val = await fetchLiveTrainObservation(
-            { trainNumber: leg1TrainNo, travelDate },
+            { trainNumber: leg1TrainNo, travelDate: l1EffectiveDateStr },
             liveConfig,
             { signal: controller.signal }
           );
           if (!cancelled) {
-            updates[`${leg1TrainNo}#${travelDate}`] = leg1Val;
+            updates[`${leg1TrainNo}#${l1EffectiveDateStr}`] = leg1Val;
+            setIsBrowserOffline(false);
+            recordLiveSuccess({ [`${leg1TrainNo}#${l1EffectiveDateStr}`]: leg1Val });
           }
         } catch (err) {
           if (err instanceof DOMException && err.name === 'AbortError' && controller.signal.aborted) {
@@ -983,18 +1378,18 @@ export function App() {
 
         if (cancelled) return;
 
-        if (!hitRateLimit && leg2TrainNo !== leg1TrainNo) {
-          await pauseMs(2500);
+        if (leg2TrainNo !== leg1TrainNo) {
+          await pauseMs(500);
           if (cancelled || controller.signal.aborted) return;
 
           try {
             const leg2Val = await fetchLiveTrainObservation(
-              { trainNumber: leg2TrainNo, travelDate },
+              { trainNumber: leg2TrainNo, travelDate: l2EffectiveDateStr },
               liveConfig,
               { signal: controller.signal }
             );
             if (!cancelled) {
-              updates[`${leg2TrainNo}#${travelDate}`] = leg2Val;
+              updates[`${leg2TrainNo}#${l2EffectiveDateStr}`] = leg2Val;
             }
           } catch (err) {
             if (err instanceof DOMException && err.name === 'AbortError' && controller.signal.aborted) {
@@ -1046,51 +1441,45 @@ export function App() {
       }
     };
 
-    initialTimer = window.setTimeout(() => {
-      void runFetch();
-    }, 150);
-
-    const pollMs = Math.max(30, liveConfig.pollIntervalSeconds) * 1000;
-    pollTimer = window.setInterval(() => {
-      void runFetch();
-    }, pollMs);
+    void runFetch();
 
     return () => {
       cancelled = true;
-      if (initialTimer !== undefined) window.clearTimeout(initialTimer);
-      if (pollTimer !== undefined) window.clearInterval(pollTimer);
       controller.abort();
     };
-  }, [areAllTrainIdentitiesReady, isBrowserOffline, liveConfig, leg1TrainNo, leg2TrainNo, travelDate, liveRefreshTick]);
+  }, [liveRefreshTick]);
 
   // Sync updated trip preferences to AWS backend when configured
-  useEffect(() => {
-    if (!trip || isLeg1AfterLeg2 || isBrowserOffline || !isRemoteApiConfigured()) return;
-    void syncTripToBackend(trip).catch((err) => {
-      console.error('[TransferIQ Trip Sync]', err);
-    });
-  }, [isBrowserOffline, isLeg1AfterLeg2, trip]);
+  // Trip sync is consolidated through createServerTrip (POST /api/trips) below.
 
   const liveLeg1Observation = areAllTrainIdentitiesReady
-    ? (liveObservationsByKey[`${leg1TrainNo}#${travelDate}`] ?? null)
+    ? (liveObservationsByKey[`${leg1TrainNo}#${l1EffectiveDateStr}`] ??
+        liveObservationsByKey[`${leg1TrainNo}#${travelDate}`] ??
+        null)
     : null;
   const liveLeg2Observation = areAllTrainIdentitiesReady
-    ? (liveObservationsByKey[`${leg2TrainNo}#${travelDate}`] ?? null)
+    ? (liveObservationsByKey[`${leg2TrainNo}#${l2EffectiveDateStr}`] ??
+        liveObservationsByKey[`${leg2TrainNo}#${travelDate}`] ??
+        null)
     : null;
   const liveLeg1Snapshot =
     trip && areAllTrainIdentitiesReady
-      ? (liveSnapshotsByKey[`${trip.leg1.trainNumber}#${trip.travelDate}`] ?? null)
+      ? (liveSnapshotsByKey[`${trip.leg1.trainNumber}#${l1EffectiveDateStr}`] ??
+          liveSnapshotsByKey[`${trip.leg1.trainNumber}#${trip.travelDate}`] ??
+          null)
       : null;
   const liveLeg2Snapshot =
     trip && areAllTrainIdentitiesReady
-      ? (liveSnapshotsByKey[`${trip.leg2.trainNumber}#${trip.travelDate}`] ?? null)
+      ? (liveSnapshotsByKey[`${trip.leg2.trainNumber}#${l2EffectiveDateStr}`] ??
+          liveSnapshotsByKey[`${trip.leg2.trainNumber}#${trip.travelDate}`] ??
+          null)
       : null;
 
   // Initial evaluation supplies arrival timing for fallback search and dynamic policy inputs.
   const baseEvaluation = useMemo(() => {
-    if (!trip || isLeg1AfterLeg2) return null;
+    if (!trip) return null;
     return evaluateConnection(trip, liveLeg1Observation, liveLeg2Observation, { nowIso });
-  }, [trip, isLeg1AfterLeg2, liveLeg1Observation, liveLeg2Observation, nowIso]);
+  }, [trip, liveLeg1Observation, liveLeg2Observation, nowIso]);
 
   const liveObservationsForFallbacks = useMemo(() => {
     const map = new Map<string, TrainObservation>();
@@ -1103,7 +1492,7 @@ export function App() {
   }, [liveObservationsByKey, travelDate]);
 
   const fallbackOptions = useMemo(() => {
-    if (!trip || !baseEvaluation || isLeg1AfterLeg2 || staticFallbackSchedules.length === 0) {
+    if (!trip || !baseEvaluation || staticFallbackSchedules.length === 0) {
       return [];
     }
     return findFallbackServices({
@@ -1159,15 +1548,15 @@ export function App() {
   }, [trip, dynamicPolicy]);
 
   const evaluation = useMemo(() => {
-    if (!effectiveTrip || isLeg1AfterLeg2) return null;
+    if (!effectiveTrip) return null;
     return evaluateConnection(effectiveTrip, liveLeg1Observation, liveLeg2Observation, {
       nowIso,
     });
-  }, [effectiveTrip, isLeg1AfterLeg2, liveLeg1Observation, liveLeg2Observation, nowIso]);
+  }, [effectiveTrip, liveLeg1Observation, liveLeg2Observation, nowIso]);
 
   // Persist cached trip pack whenever live evaluation updates, or hydrate offline
   useEffect(() => {
-    if (!trip || isLeg1AfterLeg2) return;
+    if (!trip) return;
     if (isBrowserOffline) {
       loadJourneyPackOffline(trip.tripId).then((pack) => {
         if (pack) setCachedPack(pack);
@@ -1318,6 +1707,7 @@ export function App() {
     }
     clearLiveApiCache();
     lastVerdictStateRef.current = 'none';
+    hasCelebratedThisLoadRef.current = false;
     setActiveInAppAlert(null);
     setDismissedInAppAlertId(null);
     if (typeof navigator !== 'undefined' && navigator.onLine) {
@@ -1335,22 +1725,42 @@ export function App() {
     leg2DepartureTime,
   ]);
 
+  const celebrationTripKey = trip
+    ? `${trip.tripId}#${trip.leg1.trainNumber}#${trip.leg2.trainNumber}#${trip.leg1.scheduledDepartureIso}#${trip.leg2.scheduledDepartureIso}`
+    : '';
+
   useEffect(() => {
-    if (isFetchingLive || isLeg1AfterLeg2 || !activeEval || !hasLiveForTrip) return;
+    // Pause celebration while the full-screen loading screen is still active,
+    // and never re-celebrate a cached trip that already celebrated once.
+    if (!isLoadingScreenDone || isFetchingLive || isLeg1AfterLeg2 || !activeEval || !hasLiveForTrip || !celebrationTripKey) return;
     if (isConfirmedSafe) {
-      if (lastVerdictStateRef.current !== 'safe') {
+      let alreadyCelebratedForKey = false;
+      try {
+        alreadyCelebratedForKey =
+          localStorage.getItem('transferiq:last_celebrated_key') === celebrationTripKey;
+      } catch {
+        alreadyCelebratedForKey = false;
+      }
+      if (
+        lastVerdictStateRef.current !== 'safe' &&
+        !hasCelebratedThisLoadRef.current &&
+        !alreadyCelebratedForKey
+      ) {
+        hasCelebratedThisLoadRef.current = true;
+        try {
+          localStorage.setItem('transferiq:last_celebrated_key', celebrationTripKey);
+        } catch {
+          /* ignore */
+        }
         celebrationRef.current?.fire();
       }
       lastVerdictStateRef.current = 'safe';
     } else {
       lastVerdictStateRef.current = 'non_safe';
     }
-  }, [isFetchingLive, isLeg1AfterLeg2, activeEval, hasLiveForTrip, isConfirmedSafe, liveRefreshTick]);
+  }, [isLoadingScreenDone, isFetchingLive, isLeg1AfterLeg2, activeEval, hasLiveForTrip, isConfirmedSafe, liveRefreshTick, celebrationTripKey]);
 
-  const incorrectOrderKey =
-    isLeg1AfterLeg2 && trip
-      ? `${trip.tripId}#${trip.leg1.trainNumber}#${trip.leg2.trainNumber}#${trip.leg1.scheduledDepartureIso}#${trip.leg2.scheduledDepartureIso}`
-      : '';
+  const incorrectOrderKey = '';
 
   useEffect(() => {
     if (!incorrectOrderKey) {
@@ -1407,12 +1817,18 @@ export function App() {
   const triggerTrainReloadEvaluation = () => {
     clearLiveApiCache();
     lastVerdictStateRef.current = 'none';
+    hasCelebratedThisLoadRef.current = false;
     setActiveInAppAlert(null);
     setDismissedInAppAlertId(null);
     if (typeof navigator !== 'undefined' && navigator.onLine) {
       setIsBrowserOffline(false);
     }
     setLiveRefreshTick((t) => t + 1);
+    if (serverPack?.trip?.tripId && serverPack.trip.status === 'ACTIVE' && !isBrowserOffline) {
+      void getServerTripPack(serverPack.trip.tripId, { refresh: true })
+        .then((next) => setServerPack(next))
+        .catch(() => { /* keep existing */ });
+    }
   };
 
   const handleLeg1TrainChange = (nextTrain: string) => {
@@ -1423,12 +1839,36 @@ export function App() {
     setLeg2TrainNo(nextTrain);
   };
 
+  const handleSelectFallbackAsLeg2 = (nextTrain: string) => {
+    setLeg2TrainNo(nextTrain);
+    const sched =
+      staticFallbackSchedules.find((s) => s.trainNumber === nextTrain) ?? null;
+    const depTime =
+      sched?.stops.find((s) => s.stationCode === interchange)?.scheduledDeparture ??
+      leg2DepartureTime;
+    const nextKey = `${origin}|${interchange}|${destination}|${travelDate}|${leg1TrainNo}|${nextTrain}|${leg1DepartureTime}|${depTime}`;
+    setCommittedSearchKey(nextKey);
+    triggerTrainReloadEvaluation();
+  };
+
   const handleReloadLive = () => {
     if (!trip || !areAllTrainIdentitiesReady || isFetchingLive) return;
+    if (isLeg1AfterLeg2) {
+      return;
+    }
+    setCommittedSearchKey(currentSearchKey);
     triggerTrainReloadEvaluation();
   };
 
   const handleClearRoute = () => {
+    setCommittedSearchKey('');
+    try {
+      localStorage.removeItem('transferiq:last_pack_v2');
+      localStorage.removeItem('transferiq:last_celebrated_key');
+    } catch {
+      /* ignore */
+    }
+    setServerPack(null);
     setOrigin('');
     setInterchange('');
     setDestination('');
@@ -1447,6 +1887,7 @@ export function App() {
     setIsScreenShaking(false);
     setIsRedFlashing(false);
     lastVerdictStateRef.current = 'none';
+    hasCelebratedThisLoadRef.current = false;
     setActiveInAppAlert(null);
     setDismissedInAppAlertId(null);
   };
@@ -1752,12 +2193,8 @@ export function App() {
     setAlertStatusMessage(null);
   };
 
-  const handleJumpToAlerts = () => {
-    const target = alertCardRef.current;
-    if (!target) return;
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
-    target.focus({ preventScroll: true });
+  const handleOpenAlertsPanel = () => {
+    setOpenTopbarPanel('alerts');
   };
 
   const nextFallback = activeFallbacks[0] ?? null;
@@ -1806,9 +2243,214 @@ export function App() {
           ? { className: 'badge state-unavailable', label: 'In-app only' }
           : { className: 'badge state-unavailable', label: 'In-app only' };
 
+  // Sync active trip to backend API (POST /trips) ONLY after Search is committed
+  useEffect(() => {
+    if (!isSearchCommitted || !trip || !areAllTrainIdentitiesReady || isLeg1AfterLeg2 || isBrowserOffline || serverHealthy !== true) {
+      if (!trip || !isSearchCommitted) setServerPack(null);
+      return;
+    }
+    const syncKey = `${trip.tripId}#${trip.leg1.scheduledDepartureIso}#${trip.leg2.scheduledDepartureIso}#${trip.leg1.trainNumber}#${trip.leg2.trainNumber}`;
+    if (syncKey === serverSyncKeyRef.current) return;
+    serverSyncKeyRef.current = syncKey;
+
+    void createServerTrip({
+      origin: trip.origin,
+      interchange: trip.interchange,
+      destination: trip.destination,
+      travelDate: trip.travelDate,
+      leg1TrainNumber: trip.leg1.trainNumber,
+      leg2TrainNumber: trip.leg2.trainNumber,
+      leg1DepartureIso: trip.leg1.scheduledDepartureIso,
+      leg1ArrivalIso: trip.leg1.scheduledArrivalIso,
+      leg2DepartureIso: trip.leg2.scheduledDepartureIso,
+      leg2ArrivalIso: trip.leg2.scheduledArrivalIso,
+      minTransferMinutes: dynamicPolicy?.transferMinutes ?? trip.minTransferMinutes,
+      alertThresholdMinutes: dynamicPolicy?.thresholdMinutes ?? trip.alertThresholdMinutes,
+    })
+      .then((res) => {
+        setServerPack(res.pack);
+        setSmsEnabled(res.pack.notificationState.enabled);
+        setServerHealthy(true);
+        try {
+          localStorage.setItem('transferiq:last_pack_v2', JSON.stringify(res.pack));
+        } catch {
+          /* ignore */
+        }
+      })
+      .catch((err) => {
+        console.error('[TransferIQ] Backend trip sync error:', err);
+      });
+  }, [isSearchCommitted, trip, isLeg1AfterLeg2, areAllTrainIdentitiesReady, isBrowserOffline, serverHealthy, dynamicPolicy?.transferMinutes, dynamicPolicy?.thresholdMinutes]);
+
+  // Sync preferences when dynamicPolicy changes on an active server trip
+  useEffect(() => {
+    if (!serverPack?.trip?.tripId || serverPack.trip.status !== 'ACTIVE' || !dynamicPolicy || isBrowserOffline) return;
+    if (
+      serverPack.trip.minTransferMinutes === dynamicPolicy.transferMinutes &&
+      serverPack.trip.alertThresholdMinutes === dynamicPolicy.thresholdMinutes
+    ) {
+      return;
+    }
+    void updateTripPreferences(serverPack.trip.tripId, {
+      minTransferMinutes: dynamicPolicy.transferMinutes,
+      alertThresholdMinutes: dynamicPolicy.thresholdMinutes,
+    })
+      .then((res) => setServerPack(res.pack))
+      .catch(() => { /* ignore */ });
+  }, [serverPack?.trip?.tripId, serverPack?.trip?.status, serverPack?.trip?.minTransferMinutes, serverPack?.trip?.alertThresholdMinutes, dynamicPolicy?.transferMinutes, dynamicPolicy?.thresholdMinutes, isBrowserOffline]);
+
+  const savePendingActionsLocal = (actions: PendingAction[]) => {
+    setPendingActions(actions);
+    savePendingActions(actions);
+  };
+
+  // Flush offline mutation queue when back online
+  useEffect(() => {
+    if (isBrowserOffline) return;
+    const actions = loadPendingActions();
+    if (actions.length === 0) return;
+    void (async () => {
+      const remaining: PendingAction[] = [];
+      let didComplete = false;
+      for (const action of actions) {
+        try {
+          if (action.type === 'sms_opt_in') await optInSms(action.tripId, action.phoneE164);
+          if (action.type === 'sms_opt_out') await optOutSms(action.tripId);
+          if (action.type === 'complete_trip') {
+            await completeServerTrip(action.tripId);
+            didComplete = true;
+          }
+        } catch {
+          remaining.push(action);
+        }
+      }
+      savePendingActionsLocal(remaining);
+      if (serverPack?.trip?.tripId && remaining.length !== actions.length && !didComplete) {
+        try {
+          const next = await getServerTripPack(serverPack.trip.tripId, { refresh: false });
+          setServerPack(next);
+          setSmsEnabled(next.notificationState.enabled);
+        } catch {
+          /* ignore */
+        }
+      }
+    })();
+  }, [isBrowserOffline, serverPack?.trip?.tripId]);
+
+  const handleSmsToggle = async (nextEnabled: boolean) => {
+    const tripId = serverPack?.trip?.tripId;
+    if (!tripId) {
+      setSmsMessage('Select your route and both trains first to enable server SMS alerts.');
+      return;
+    }
+    setSmsMessage(null);
+    if (!nextEnabled) {
+      if (isBrowserOffline) {
+        savePendingActionsLocal(enqueueAction({ type: 'sms_opt_out', tripId }));
+        setSmsEnabled(false);
+        setSmsMessage('Offline: SMS opt-out queued and will sync when online.');
+        return;
+      }
+      setSmsBusy(true);
+      try {
+        await optOutSms(tripId);
+        const next = await getServerTripPack(tripId);
+        setServerPack(next);
+        setSmsEnabled(false);
+        setSmsMessage('Offline SMS alerts disabled for this trip. Server contact removed.');
+      } catch (e: unknown) {
+        setSmsMessage(e instanceof Error ? e.message : 'Failed to disable SMS alerts');
+      } finally {
+        setSmsBusy(false);
+      }
+      return;
+    }
+    setSmsEnabled(true);
+  };
+
+  const handleSaveSms = async () => {
+    const tripId = serverPack?.trip?.tripId;
+    if (!tripId) return;
+    const normalized = phone.trim();
+    if (!normalized) {
+      setSmsMessage('Enter a phone number in E.164 format (e.g. +919876543210).');
+      return;
+    }
+    if (rememberPhone) setRememberedPhone(normalized);
+    else setRememberedPhone('');
+
+    if (isBrowserOffline) {
+      savePendingActionsLocal(enqueueAction({ type: 'sms_opt_in', tripId, phoneE164: normalized }));
+      setSmsEnabled(true);
+      setSmsMessage('Offline: SMS opt-in queued. It will sync to the server when online.');
+      return;
+    }
+    setSmsBusy(true);
+    setSmsMessage(null);
+    try {
+      const res = await optInSms(tripId, normalized);
+      const next = res.pack ?? (await getServerTripPack(tripId));
+      setServerPack(next);
+      setSmsEnabled(true);
+      setSmsMessage(`Server SMS alerts enabled.${res.notificationState.maskedPhone ? ` Number: ${res.notificationState.maskedPhone}` : ''}`);
+      savePendingActionsLocal(clearAction({ type: 'sms_opt_in', tripId, phoneE164: normalized }));
+    } catch (e: unknown) {
+      setSmsMessage(e instanceof Error ? e.message : 'Failed to enable SMS alerts');
+    } finally {
+      setSmsBusy(false);
+    }
+  };
+
+  const handleForgetPhone = () => {
+    setRememberedPhone('');
+    setRememberPhone(false);
+    setPhone('');
+    setSmsMessage('Saved phone number removed from this device.');
+  };
+
+  const handleEndServerTrip = async () => {
+    const tripId = serverPack?.trip?.tripId;
+    if (!tripId) return;
+    try {
+      localStorage.removeItem('transferiq:last_pack_v2');
+      localStorage.removeItem('transferiq:last_celebrated_key');
+    } catch {
+      /* ignore */
+    }
+    if (isBrowserOffline) {
+      setServerPack((prev) =>
+        prev
+          ? { ...prev, trip: { ...prev.trip, status: 'COMPLETED' }, notificationState: { enabled: false, maskedPhone: null, consentAtIso: null } }
+          : null
+      );
+      setSmsEnabled(false);
+      savePendingActionsLocal(enqueueAction({ type: 'complete_trip', tripId }));
+      setSmsMessage('Offline: trip end queued. Server records will be deleted when online.');
+      return;
+    }
+    try {
+      await completeServerTrip(tripId);
+      setServerPack((prev) =>
+        prev
+          ? { ...prev, trip: { ...prev.trip, status: 'COMPLETED' }, notificationState: { enabled: false, maskedPhone: null, consentAtIso: null } }
+          : null
+      );
+      setSmsEnabled(false);
+      setSmsMessage('Trip ended. Server-side trip and contact records deleted.');
+      savePendingActionsLocal(clearAction({ type: 'complete_trip', tripId }));
+    } catch (e: unknown) {
+      setSmsMessage(e instanceof Error ? e.message : 'Failed to end trip');
+    }
+  };
+
   return (
     <div className="app-shell">
       {isRedFlashing && <div className="screen-red-flash" aria-hidden="true" />}
+      <LoadingScreen
+        isLoading={isLoadingCatalog}
+        minDisplayMs={5000}
+        onFinish={() => setIsLoadingScreenDone(true)}
+      />
       <CelebrationBurst ref={celebrationRef} />
 
       {(showConnectionPopup || showOfflinePopup || showInAppAlert) && (
@@ -1867,16 +2509,22 @@ export function App() {
             <h1>TransferIQ</h1>
             <span
               className={
-                isBrowserOffline || connectionLost ? 'badge badge-error' : 'badge state-live'
+                isBrowserOffline || connectionLost
+                  ? 'badge badge-error'
+                  : !hasLiveFeedSource(liveConfig)
+                    ? 'badge state-unavailable'
+                    : 'badge state-live'
               }
             >
               {isBrowserOffline
                 ? 'Offline'
                 : connectionLost
                   ? 'Connection lost'
-                  : isFetchingLive
-                    ? 'Updating…'
-                    : 'Live'}
+                  : !hasLiveFeedSource(liveConfig)
+                    ? 'No live API'
+                    : isFetchingLive
+                      ? 'Updating…'
+                      : 'Live'}
             </span>
             <span className="last-connected-pill tabular-nums" aria-live="polite">
               {lastConnectedText}
@@ -1935,12 +2583,329 @@ export function App() {
 
           <button
             type="button"
-            className="btn-toolbar"
-            onClick={handleJumpToAlerts}
+            className="btn-toolbar topbar-menu-trigger"
+            aria-haspopup="dialog"
+            aria-expanded={openTopbarPanel === 'alerts'}
+            aria-controls="topbar-alerts-panel"
+            onClick={() => setOpenTopbarPanel((current) => (current === 'alerts' ? null : 'alerts'))}
           >
-            Alerts
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+              <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+            </svg>
+            <span>Alerts</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-toolbar topbar-menu-trigger"
+            aria-haspopup="dialog"
+            aria-expanded={openTopbarPanel === 'history'}
+            aria-controls="topbar-history-panel"
+            onClick={() => setOpenTopbarPanel((current) => (current === 'history' ? null : 'history'))}
+          >
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+              <path d="M3 3v5h5" />
+              <path d="M12 7v5l3 2" />
+            </svg>
+            <span>Alert history</span>
           </button>
         </div>
+
+        {openTopbarPanel === 'alerts' && (
+          <div
+            id="topbar-alerts-panel"
+            className="topbar-panel"
+            role="dialog"
+            aria-label="Connection alerts"
+          >
+            <div className="topbar-panel-head">
+              <h2>Connection alerts</h2>
+              <div className="controls-row">
+                <span className={alertStatusBadge.className}>{alertStatusBadge.label}</span>
+                <button
+                  type="button"
+                  className="btn-toolbar topbar-panel-close"
+                  aria-label="Close connection alerts"
+                  onClick={() => setOpenTopbarPanel(null)}
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+
+            <div className="topbar-panel-body">
+              <div className="controls-row">
+                {browserPermission === 'default' && (
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => void handleEnableBrowserAlerts()}
+                  >
+                    Enable browser alerts
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => void handleSendTestAlert()}
+                >
+                  Send test alert
+                </button>
+                {serverPack?.trip?.tripId && serverPack.trip.status === 'ACTIVE' && (
+                  <button
+                    type="button"
+                    className="btn-toolbar"
+                    onClick={() => void handleEndServerTrip()}
+                  >
+                    {isBrowserOffline ? 'End trip (queue delete)' : 'End trip (delete server records)'}
+                  </button>
+                )}
+              </div>
+
+              <div className="field-group" style={{ marginTop: 'var(--space-3)' }}>
+                <div className="group-legend">
+                  Server SMS alerts
+                  {serverHealthy === true ? ' · API online' : serverHealthy === false ? ' · API offline' : ''}
+                  {pendingActions.length > 0 ? ` (${pendingActions.length} queued)` : ''}
+                </div>
+                {pendingActions.length > 0 && (
+                  <p className="helper-text" role="status">
+                    Queued for sync when back online:{' '}
+                    {pendingActions
+                      .map((a) =>
+                        a.type === 'sms_opt_in'
+                          ? 'SMS opt-in'
+                          : a.type === 'sms_opt_out'
+                            ? 'SMS opt-out'
+                            : 'End trip'
+                      )
+                      .join(' · ')}
+                  </p>
+                )}
+                <label style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={smsEnabled}
+                    onChange={(e) => void handleSmsToggle(e.target.checked)}
+                    disabled={smsBusy || !serverPack?.trip?.tripId}
+                  />
+                  <span>Enable offline SMS alerts for this trip (server-sent)</span>
+                </label>
+
+                {smsEnabled && (
+                  <>
+                    <div className="field-grid" style={{ marginTop: 'var(--space-2)' }}>
+                      <label>
+                        Mobile number (E.164)
+                        <input
+                          type="tel"
+                          placeholder="+919876543210"
+                          value={phone}
+                          onChange={(e) => setPhone(e.target.value)}
+                        />
+                      </label>
+                      <label style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 10, alignSelf: 'end', paddingBottom: 10 }}>
+                        <input
+                          type="checkbox"
+                          checked={rememberPhone}
+                          onChange={(e) => setRememberPhone(e.target.checked)}
+                        />
+                        <span>Remember on this device</span>
+                      </label>
+                    </div>
+                    <div className="controls-row" style={{ marginTop: 'var(--space-2)' }}>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        disabled={smsBusy || !serverPack?.trip?.tripId}
+                        onClick={() => void handleSaveSms()}
+                      >
+                        {smsBusy ? 'Saving…' : isBrowserOffline ? 'Queue SMS opt-in' : 'Save SMS opt-in (server)'}
+                      </button>
+                      <button type="button" className="btn-toolbar" onClick={handleForgetPhone}>
+                        Forget saved number
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {smsMessage && (
+                  <p className="helper-text" role="status" style={{ marginTop: 'var(--space-2)' }}>
+                    {smsMessage}
+                  </p>
+                )}
+              </div>
+
+              <p className="helper-text" role="status">
+                {monitoringLine}
+              </p>
+
+              <p className="helper-text">
+                Alert decisions are automatic. The safety margin widens when live updates are patchy,
+                platforms change, or there is no nearby backup train, and repeated unchanged warnings
+                are held back.
+              </p>
+
+              {browserPermission === 'denied' && (
+                <p className="helper-text">
+                  Browser alerts are blocked. Allow notifications in your browser settings, or keep
+                  this tab open for in-app alerts.
+                </p>
+              )}
+
+              {alertStatusMessage && (
+                <p className="helper-text" role="status">
+                  {alertStatusMessage}
+                </p>
+              )}
+
+              {dynamicPolicy && (
+                <>
+                  <div className="policy-rules-summary tabular-nums">
+                    <div>
+                      <span className="detail-k">Transfer time</span>
+                      <span className="detail-v">{dynamicPolicy.transferMinutes} min</span>
+                    </div>
+                    <div>
+                      <span className="detail-k">Alert under</span>
+                      <span className="detail-v">{dynamicPolicy.thresholdMinutes} min spare</span>
+                    </div>
+                    <div>
+                      <span className="detail-k">Live checking</span>
+                      <span className="detail-v">{isInsideAlertWindow ? 'Active' : 'Waiting'}</span>
+                    </div>
+                  </div>
+                  <p className="helper-text">
+                    Changing trains at {trip?.interchange ?? 'the change station'} needs about{' '}
+                    {dynamicPolicy.transferMinutes} min: {dynamicPolicy.factors.baseTransferMinutes} min
+                    station estimate + {dynamicPolicy.factors.platformTransferPenalty} min platform
+                    change + {dynamicPolicy.factors.stationComplexityPenalty} min station size.{' '}
+                    {dynamicPolicy.factors.platformLabel}.
+                  </p>
+                  <p className="helper-text">
+                    Alert limit is {dynamicPolicy.thresholdMinutes} min spare:{' '}
+                    {dynamicPolicy.factors.baseHorizonMinutes} min base
+                    {dynamicPolicy.factors.thresholdReasons.length > 0
+                      ? ` · ${dynamicPolicy.factors.thresholdReasons.join(' · ')}`
+                      : ' · fresh live data, high confidence and a nearby backup train'}
+                    .
+                  </p>
+                </>
+              )}
+
+              {isConnectionThreatened && (
+                <div className="list-item">
+                  <div className="list-item-head">
+                    <strong>Next train you could take</strong>
+                    {nextFallback ? (
+                      <span className="badge badge-warning">Next option</span>
+                    ) : (
+                      <span className="badge state-unavailable">None found</span>
+                    )}
+                  </div>
+                  {nextFallback ? (
+                    <p className="muted">
+                      {nextFallback.trainNumber} {nextFallback.trainName} leaves{' '}
+                      {nextFallback.departureStation} at{' '}
+                      {formatIstTime(nextFallback.scheduledDepartureIso)} from Platform{' '}
+                      {nextFallback.platform ?? 'TBD'} and reaches {nextFallback.arrivalStation} at{' '}
+                      {formatIstTime(nextFallback.scheduledArrivalIso)}.
+                    </p>
+                  ) : (
+                    <p className="muted">
+                      No later train was found from {trip?.interchange ?? 'your change station'} on this
+                      date.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {openTopbarPanel === 'history' && (
+          <div
+            id="topbar-history-panel"
+            className="topbar-panel"
+            role="dialog"
+            aria-label="Alert history"
+          >
+            <div className="topbar-panel-head">
+              <h2>Alert history</h2>
+              <div className="controls-row">
+                {alertHistory.length > 0 && (
+                  <button type="button" className="btn-toolbar" onClick={handleClearAlertHistory}>
+                    Clear history
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn-toolbar topbar-panel-close"
+                  aria-label="Close alert history"
+                  onClick={() => setOpenTopbarPanel(null)}
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+
+            <div aria-live="polite">
+              {alertHistory.length === 0 ? (
+                <div className="empty-state">
+                  <p>
+                    No alerts yet. When live updates show your connection is at risk, the alert and
+                    the reason appear here, even after you reload the page.
+                  </p>
+                </div>
+              ) : (
+                alertHistory.slice(0, 8).map((a) => (
+                  <div key={a.id} className="list-item">
+                    <div className="list-item-head">
+                      <span
+                        className={
+                          a.shouldNotify ? 'badge badge-warning' : 'badge state-unavailable'
+                        }
+                      >
+                        {a.shouldNotify ? formatAlertTypeLabel(a.alertType) : 'Not sent'}
+                      </span>
+                      <span className="muted tabular-nums">
+                        {formatIstTime(a.timestampIso, false)} ·{' '}
+                        {a.source === 'auto' ? 'Automatic' : 'Manual'} · {a.channelLabel}
+                      </span>
+                    </div>
+                    <p className="muted">
+                      {a.shouldNotify
+                        ? a.body
+                        : (a.suppressedReason ?? a.triggerReason ?? 'Not sent.')}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
         </header>
       </div>
 
@@ -2179,7 +3144,18 @@ export function App() {
             </div>
 
             <div className="field-group">
-              <div className="group-legend">2. Trains and times</div>
+              <div className="group-legend-row">
+                <span>2. Trains and times</span>
+                <button
+                  type="button"
+                  className="btn-toolbar btn-compact"
+                  disabled={!areAllTrainIdentitiesReady || isFetchingLive}
+                  aria-label="Search live train status"
+                  onClick={handleReloadLive}
+                >
+                  {isFetchingLive ? 'Searching…' : 'Search'}
+                </button>
+              </div>
               <div className="field-grid">
                 <SearchableCombobox
                   id="leg1-train"
@@ -2235,35 +3211,28 @@ export function App() {
                   onChange={handleLeg2TrainChange}
                 />
 
-                <label>
-                  First train departure (IST)
-                  <input
-                    type="time"
-                    name="leg1DepartureTime"
-                    value={leg1DepartureTime}
-                    onChange={(e) => setLeg1DepartureTime(e.target.value)}
-                  />
-                  {formatInputDepartureWithDate(leg1DepartureTime, travelDate, staticLeg1Schedule, origin) && (
-                    <span className="helper-text tabular-nums">
-                      {formatInputDepartureWithDate(leg1DepartureTime, travelDate, staticLeg1Schedule, origin)}
-                    </span>
-                  )}
-                </label>
+                <TimePickerField
+                  id="leg1-departure-time"
+                  label="First train departure (IST)"
+                  value={leg1DepartureTime}
+                  dateValue={l1EffectiveDateStr}
+                  todayDateStr={todayDateStr}
+                  subLabel={leg1DepartureTime ? formatIstTime(buildIstIsoTimestamp(l1EffectiveDateStr, leg1DepartureTime, 0)) : null}
+                  onChange={setLeg1DepartureTime}
+                  onDateChange={setLeg1DepartureDate}
+                />
 
-                <label>
-                  Second train departure (IST)
-                  <input
-                    type="time"
-                    name="leg2DepartureTime"
-                    value={leg2DepartureTime}
-                    onChange={(e) => setLeg2DepartureTime(e.target.value)}
-                  />
-                  {formatInputDepartureWithDate(leg2DepartureTime, travelDate, staticLeg2Schedule, interchange) && (
-                    <span className="helper-text tabular-nums">
-                      {formatInputDepartureWithDate(leg2DepartureTime, travelDate, staticLeg2Schedule, interchange)}
-                    </span>
-                  )}
-                </label>
+                <TimePickerField
+                  id="leg2-departure-time"
+                  label="Second train departure (IST)"
+                  value={leg2DepartureTime}
+                  dateValue={l2EffectiveDateStr}
+                  minDateStr={l1ArrivalInfo.dateStr}
+                  todayDateStr={todayDateStr}
+                  subLabel={leg2DepartureTime ? formatIstTime(buildIstIsoTimestamp(l2EffectiveDateStr, leg2DepartureTime, 0)) : null}
+                  onChange={setLeg2DepartureTime}
+                  onDateChange={setLeg2DepartureDate}
+                />
               </div>
             </div>
           </section>
@@ -2288,12 +3257,6 @@ export function App() {
                   <div className="empty-state">
                     <p>
                       Enter your route and both trains in Plan your trip to see later trains you could take.
-                    </p>
-                  </div>
-                ) : isLeg1AfterLeg2 ? (
-                  <div className="empty-state">
-                    <p>
-                      Your first train leaves after the second train, so this combination cannot be checked. Choose an earlier first train or a later second train.
                     </p>
                   </div>
                 ) : !activeEval || !hasLiveForTrip ? (
@@ -2364,7 +3327,7 @@ export function App() {
                             <button
                               type="button"
                               className={isConnectionThreatened ? 'btn-primary' : 'btn-secondary'}
-                              onClick={() => handleLeg2TrainChange(fb.trainNumber)}
+                              onClick={() => handleSelectFallbackAsLeg2(fb.trainNumber)}
                             >
                               Make this my second train
                             </button>
@@ -2406,7 +3369,7 @@ export function App() {
         <section className={`card card-hero ${toneClass}`} aria-labelledby="risk-panel-heading">
           <div className="ticket-top-strip">
             <h2 id="risk-panel-heading">Will you make your connection?</h2>
-            {trip && activeEval && hasLiveForTrip ? (
+            {trip && isSearchCommitted && activeEval && hasLiveForTrip ? (
               <div className="controls-row">
                 {isSlightlyUncertain ? (
                   <span className="badge badge-warning">Slight delay — check connection</span>
@@ -2427,7 +3390,7 @@ export function App() {
                     className={
                       browserPermission === 'granted' ? 'btn-toolbar' : 'btn-primary'
                     }
-                    onClick={handleJumpToAlerts}
+                    onClick={handleOpenAlertsPanel}
                   >
                     {browserPermission === 'default'
                       ? 'Enable browser alerts'
@@ -2459,9 +3422,7 @@ export function App() {
                   <span>{isFetchingLive ? 'Reloading…' : 'Reload'}</span>
                 </button>
               </div>
-            ) : trip && isLeg1AfterLeg2 ? (
-              <span className="badge badge-MISSED_LIKELY">Invalid schedule order</span>
-            ) : trip ? (
+            ) : trip && isSearchCommitted ? (
               <div className="controls-row">
                 <span className="badge state-unavailable">
                   {!areAllTrainIdentitiesReady
@@ -2505,67 +3466,16 @@ export function App() {
           <div className="ticket-perforation" aria-hidden="true" />
 
           <div className="ticket-hero-body">
-            {!trip ? (
+            {!trip || !isSearchCommitted ? (
               <div className="empty-state" aria-live="polite">
                 <p>
                   {isLoadingCatalog || isLoadingShards
                     ? 'Loading stations and train times…'
-                    : 'No trip selected yet. Enter your start station, change station, destination, and both trains in Plan your trip above.'}
+                    : trip && areAllTrainIdentitiesReady
+                      ? 'Ready to check. Click Search in 2. Trains and times above to fetch live status.'
+                      : 'No trip selected yet. Enter your start station, change station, destination, and both trains in Plan your trip above.'}
                 </p>
               </div>
-            ) : isLeg1AfterLeg2 ? (
-              <>
-                <div className="hero-top-grid">
-                  <div className="verdict-color-block is-danger">
-                    <span className="verdict-kicker">Worst-case spare time</span>
-                    <div className="hero-slack-row" aria-live="polite">
-                      <span className="hero-slack-number">Cannot check yet</span>
-                      <span className="verdict-sub">
-                        Your first train arrives after your second train leaves
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="hero-timing-pills">
-                    <div className="metric-box">
-                      <div className="label">First train arrives</div>
-                      <div className="value tabular-nums">
-                        {formatIstTime(trip.leg1.scheduledArrivalIso)}
-                      </div>
-                    </div>
-                    <div className="metric-box">
-                      <div className="label">Second train leaves</div>
-                      <div className="value tabular-nums">
-                        {formatIstTime(trip.leg2.scheduledDepartureIso)}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="margin-gauge" aria-live="polite">
-                  <div className="margin-gauge-head">
-                    <span className="tabular-nums">
-                      Stations: <strong>{trip.origin}</strong> →{' '}
-                      <strong>{trip.interchange}</strong> → <strong>{trip.destination}</strong>
-                    </span>
-                    <span className="badge badge-MISSED_LIKELY">
-                      First train arrives too late
-                    </span>
-                  </div>
-                  <div className="route-gauge-footnotes tabular-nums">
-                    <span>
-                      First train ({trip.leg1.trainNumber}): Leaves{' '}
-                      {formatIstTime(trip.leg1.scheduledDepartureIso)} · Reaches {trip.interchange}{' '}
-                      {formatIstTime(trip.leg1.scheduledArrivalIso)}
-                    </span>
-                    <span>
-                      Second train ({trip.leg2.trainNumber}): Leaves {trip.interchange}{' '}
-                      {formatIstTime(trip.leg2.scheduledDepartureIso)} · Reaches{' '}
-                      {formatIstTime(trip.leg2.scheduledArrivalIso)}
-                    </span>
-                  </div>
-                </div>
-              </>
             ) : !activeEval ? (
               <div className="empty-state" aria-live="polite">
                 <p>Loading stations and train times…</p>
@@ -2578,14 +3488,18 @@ export function App() {
                       <span className="verdict-kicker">Worst-case spare time at {trip.interchange}</span>
                       <div className="hero-slack-row" aria-live="polite">
                         <span className="hero-slack-number tabular-nums">
-                          {formatDurationMinutes(activeEval.conservativeSlackMinutes, { shortUnit: false })}
+                          {isLeg1AfterLeg2
+                            ? 'Incorrect combination'
+                            : formatDurationMinutes(activeEval.conservativeSlackMinutes, { shortUnit: false })}
                         </span>
                         <span className="verdict-sub">
-                          {isSlightlyUncertain
-                            ? `Small delay reported — spare time could be as much as ${formatDurationMinutes(activeEval.optimisticSlackMinutes)}`
-                            : activeEval.conservativeSlackMinutes < 0
-                              ? `Short by ${formatDurationMinutes(Math.abs(activeEval.conservativeSlackMinutes))} if the first train is as late as expected`
-                              : `Could be as much as ${formatDurationMinutes(activeEval.optimisticSlackMinutes)} if the first train is on time`}
+                          {isLeg1AfterLeg2
+                            ? `First train arrives after second train departs (${formatIstTime(trip.leg1.scheduledArrivalIso)} vs ${formatIstTime(trip.leg2.scheduledDepartureIso)})`
+                            : isSlightlyUncertain
+                              ? `Small delay reported — spare time could be as much as ${formatDurationMinutes(activeEval.optimisticSlackMinutes)}`
+                              : activeEval.conservativeSlackMinutes < 0
+                                ? `Short by ${formatDurationMinutes(Math.abs(activeEval.conservativeSlackMinutes))} if the first train is as late as expected`
+                                : `Could be as much as ${formatDurationMinutes(activeEval.optimisticSlackMinutes)} if the first train is on time`}
                         </span>
                       </div>
                     </div>
@@ -2782,164 +3696,6 @@ export function App() {
           </div>
         </section>
 
-        {/* Always-visible alert sender and history */}
-        <section
-          ref={alertCardRef}
-          id="connection-alerts"
-          className="card alerts-card"
-          aria-labelledby="alerts-heading"
-          tabIndex={-1}
-        >
-          <div className="card-header-strip">
-            <h2 id="alerts-heading">Connection alerts</h2>
-            <div className="controls-row">
-              <span className={alertStatusBadge.className}>{alertStatusBadge.label}</span>
-              {alertHistory.length > 0 && (
-                <button type="button" className="btn-toolbar" onClick={handleClearAlertHistory}>
-                  Clear history
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="controls-row" style={{ marginTop: 'var(--space-3)' }}>
-            {browserPermission === 'default' && (
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={() => void handleEnableBrowserAlerts()}
-              >
-                Enable browser alerts
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => void handleSendTestAlert()}
-            >
-              Send test alert
-            </button>
-          </div>
-
-          <p className="helper-text" role="status">
-            {monitoringLine}
-          </p>
-
-          <p className="helper-text">
-            Alert decisions are automatic. The safety margin widens when live updates are patchy,
-            platforms change, or there is no nearby backup train, and repeated unchanged warnings
-            are held back.
-          </p>
-
-          {browserPermission === 'denied' && (
-            <p className="helper-text">
-              Browser alerts are blocked. Allow notifications in your browser settings, or keep
-              this tab open for in-app alerts.
-            </p>
-          )}
-
-          {alertStatusMessage && (
-            <p className="helper-text" role="status">
-              {alertStatusMessage}
-            </p>
-          )}
-
-          {dynamicPolicy && (
-            <>
-              <div className="policy-rules-summary tabular-nums">
-                <div>
-                  <span className="detail-k">Transfer time</span>
-                  <span className="detail-v">{dynamicPolicy.transferMinutes} min</span>
-                </div>
-                <div>
-                  <span className="detail-k">Alert under</span>
-                  <span className="detail-v">{dynamicPolicy.thresholdMinutes} min spare</span>
-                </div>
-                <div>
-                  <span className="detail-k">Live checking</span>
-                  <span className="detail-v">{isInsideAlertWindow ? 'Active' : 'Waiting'}</span>
-                </div>
-              </div>
-              <p className="helper-text">
-                Changing trains at {trip?.interchange ?? 'the change station'} needs about{' '}
-                {dynamicPolicy.transferMinutes} min: {dynamicPolicy.factors.baseTransferMinutes} min
-                station estimate + {dynamicPolicy.factors.platformTransferPenalty} min platform
-                change + {dynamicPolicy.factors.stationComplexityPenalty} min station size.{' '}
-                {dynamicPolicy.factors.platformLabel}.
-              </p>
-              <p className="helper-text">
-                Alert limit is {dynamicPolicy.thresholdMinutes} min spare:{' '}
-                {dynamicPolicy.factors.baseHorizonMinutes} min base
-                {dynamicPolicy.factors.thresholdReasons.length > 0
-                  ? ` · ${dynamicPolicy.factors.thresholdReasons.join(' · ')}`
-                  : ' · fresh live data, high confidence and a nearby backup train'}
-                .
-              </p>
-            </>
-          )}
-
-          {isConnectionThreatened && (
-            <div className="list-item">
-              <div className="list-item-head">
-                <strong>Next train you could take</strong>
-                {nextFallback ? (
-                  <span className="badge badge-warning">Next option</span>
-                ) : (
-                  <span className="badge state-unavailable">None found</span>
-                )}
-              </div>
-              {nextFallback ? (
-                <p className="muted">
-                  {nextFallback.trainNumber} {nextFallback.trainName} leaves{' '}
-                  {nextFallback.departureStation} at{' '}
-                  {formatIstTime(nextFallback.scheduledDepartureIso)} from Platform{' '}
-                  {nextFallback.platform ?? 'TBD'} and reaches {nextFallback.arrivalStation} at{' '}
-                  {formatIstTime(nextFallback.scheduledArrivalIso)}.
-                </p>
-              ) : (
-                <p className="muted">
-                  No later train was found from {trip?.interchange ?? 'your change station'} on this
-                  date.
-                </p>
-              )}
-            </div>
-          )}
-
-          <h3 className="section-subtitle">Alert history</h3>
-          <div aria-live="polite">
-            {alertHistory.length === 0 ? (
-              <div className="empty-state">
-                <p>
-                  No alerts yet. When live updates show your connection is at risk, the alert and
-                  the reason appear here, even after you reload the page.
-                </p>
-              </div>
-            ) : (
-              alertHistory.slice(0, 8).map((a) => (
-                <div key={a.id} className="list-item">
-                  <div className="list-item-head">
-                    <span
-                      className={
-                        a.shouldNotify ? 'badge badge-warning' : 'badge state-unavailable'
-                      }
-                    >
-                      {a.shouldNotify ? formatAlertTypeLabel(a.alertType) : 'Not sent'}
-                    </span>
-                    <span className="muted tabular-nums">
-                      {formatIstTime(a.timestampIso, false)} ·{' '}
-                      {a.source === 'auto' ? 'Automatic' : 'Manual'} · {a.channelLabel}
-                    </span>
-                  </div>
-                  <p className="muted">
-                    {a.shouldNotify
-                      ? a.body
-                      : (a.suppressedReason ?? a.triggerReason ?? 'Not sent.')}
-                  </p>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
       </main>
     </div>
   );

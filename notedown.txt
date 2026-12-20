@@ -1,0 +1,81 @@
+TransferIQ (backend-recover) — Backend API Connection & Functional Status Audit
+================================================================================
+
+1. BACKEND API ENDPOINTS vs FRONTEND CONNECTION STATUS
+------------------------------------------------------
+Endpoint                                 | Method | Frontend Status        | Notes
+-----------------------------------------|--------|------------------------|-------------------------------------------------------
+/api/trips                               | POST   | CONNECTED              | Called via createServerTrip() in App.tsx (line 2139) with full per-leg ISO timestamps (supports multi-day layovers).
+/api/trips/{tripId}/pack                 | GET    | CONNECTED              | Called via getServerTripPack() on Reload & SMS/queue refresh (lines 1732, 2207, 2234, 2269).
+/api/trips/{tripId}/preferences          | PATCH  | CONNECTED              | Called via updateTripPreferences() when dynamicPolicy changes (line 2171).
+/api/trips/{tripId}/notifications/sms    | POST   | CONNECTED              | Called via optInSms() + offline-queue flush (lines 2194, 2268).
+/api/trips/{tripId}/notifications/sms    | DELETE | CONNECTED              | Called via optOutSms() + offline-queue flush (lines 2195, 2233).
+/api/trips/{tripId}/complete             | POST   | CONNECTED              | Called via completeServerTrip() + offline-queue flush (lines 2197, 2303).
+/api/trains/status                       | GET    | CONNECTED (via client) | Used via api/client.ts fetchLiveTrainObservation() when backend/live URL is configured.
+/api/stations                            | GET    | NOT CALLED BY App.tsx  | Exists in server-client.ts, but App.tsx currently loads frontend/public/data/stations.json via static-catalog-client.ts.
+/api/corridors?from=&to=                 | GET    | NOT CALLED BY App.tsx  | Exists in server-client.ts (and backend forward intermediate-stop fix is done & tested), but App.tsx currently uses static-catalog-client.ts fetchCorridorSchedules().
+/api/health                              | GET    | NOT CALLED BY App.tsx  | Backend health endpoint; frontend doesn't poll it.
+/api/debug/sms-outbox                    | GET    | DEV ONLY               | Used to inspect mocked SMS outbox locally.
+/api/dev/observations                    | POST   | DEV ONLY               | Used to inject simulated train observations locally.
+/api/webhooks/sms/inbound                | POST   | 501 STUB (P7.2)        | Deferred by design (see docs/adr-inbound-sms.md).
+
+
+2. WHAT IS DONE (IN THIS BRANCH)
+--------------------------------
+- UI visuals restored to match root frontend/ (03213bb style):
+  Pop Neo-Brutalist theme, light/dark toggle, sticky topbar, Connection alerts card,
+  UnifiedRouteGauge (split into Leg 1 -> gap -> Leg 2, Key stops / All stops toggle),
+  CelebrationBurst (GSAP), red/yellow/green popups, combined date+time pickers on both legs.
+- Topbar badge now shows "No live API" when no live API URL/key is configured (instead of false "Live").
+- Intermediate-stop train matching fixed on backend:
+  backend/connection-engine/static-catalog-loader.ts (getCorridorSchedules) and
+  backend/server/service.ts (listCorridorTrains) now filter by forward stop order (fromIdx < toIdx)
+  regardless of terminal origin/destination, and exclude reverse-direction trains.
+  (Note: train 20871 is not in the DataMeet static snapshot in data/static/normalized/ — 5,208 trains,
+  0 Vande Bharat entries — but mock + real HWH->KGP unit tests pass.)
+- Multi-day layover support:
+  Independent Leg 2 date picker with smart next-day default; full per-leg ISO timestamps sent
+  to POST /api/trips and used by backend/server/service.ts and backend/domain/gauge.ts.
+  Expiry remains anchored strictly after effective Leg 2 arrival + buffer.
+  Non-blocking "Incorrect combination" label when Leg 1 arrives after Leg 2 departs.
+- Tests: 41/41 passing unit + integration tests, frontend tsc --noEmit (0 errors), Vite build clean.
+
+
+3. FUNCTIONALLY REMAINING (WHAT STILL NEEDS WORK)
+-------------------------------------------------
+A. Frontend / Architecture alignment:
+   - App.tsx was copied verbatim from root frontend/ to restore the exact visuals, so it still
+     imports backend/domain/*, backend/connection-engine/fallback-search.ts, and static-catalog-client.ts.
+     If strict zero-frontend-business-logic architecture is required, switch App.tsx to render solely
+     from serverPack DTOs (server-client.ts + contracts.ts) and remove direct frontend -> backend/* imports.
+   - Wire App.tsx to call GET /api/stations and GET /api/corridors (instead of static-catalog-client.ts)
+     if the catalog should come strictly from the backend API.
+   - Auto-restore an active multi-day trip from the server/offline cache on cold reload (e.g., reopening
+     the app on Leg 2's day without re-entering Origin/Interchange/Destination).
+   - Check duplicate trip sync: App.tsx currently calls both syncTripToBackend (from api/client.ts)
+     and createServerTrip (from api/server-client.ts). Consolidate to createServerTrip only.
+   - Note on backend env: backend-recover/backend-recover/frontend/vite.config.ts reads envDir: '..',
+     so live API keys must be set in backend-recover/backend-recover/.env (not root .env).
+
+B. Live rail feed & refresh policy:
+   - Connect and verify a real live-status provider (AUTHORIZED_FEED_* / VITE_LIVE_TRAIN_API_URL)
+     and server-side caching/rate-limit throttling. Local dev defaults to timetable-only without a key.
+
+C. AWS verification & deployment (P6):
+   - Run npm run cdk:synth and validate the generated CloudFormation template.
+   - Deploy and test on real AWS (DynamoDB TTL, EventBridge -> SQS -> Evaluator -> Step Functions -> SNS SMS,
+     DLQ alarms, CloudWatch logs with no PII leakage).
+   - Bundle/asset path for STATIC_CATALOG_DIR in CDK for FallbackSearchLambda.
+   - Security ops (secrets/SSM, rate limits/WAF, India DLT/sender-ID/SNS sandbox registration)
+     and observability metrics/audit counts.
+
+D. Background expiry cleanup:
+   - Currently lazy on access + DynamoDB TTL backstop. Add a scheduled cleanup job if strict deletion SLAs are needed.
+
+E. E2E testing & UX polish:
+   - Add Playwright smoke tests (only API integration tests exist today).
+   - Polish offline queued-action status/conflict UI and "forget remembered number" UX.
+
+F. Inbound SMS (P7.2 — deferred):
+   - Only designed (docs/adr-inbound-sms.md) and stubbed (501). Requires tripCode, webhook signature verification,
+     idempotency, rate limits, and reply SMS wiring.

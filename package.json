@@ -5,17 +5,21 @@
   "type": "module",
   "description": "TransferIQ (Fog Mode) - Train-connection risk alerts with resilient, offline journey information",
   "scripts": {
-    "dev": "vite frontend",
+    "dev": "node scripts/dev.mjs",
     "dev:web": "vite frontend",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p frontend/tsconfig.json",
-    "test": "node --experimental-strip-types --test tests/unit/*.test.ts",
+    "test": "node --experimental-strip-types --test tests/unit/*.test.ts tests/integration/*.test.ts",
     "simulate": "node --experimental-strip-types tests/simulation/run-scenarios.ts",
     "build:lambdas": "esbuild backend/ingestion/handler.ts backend/connection-engine/evaluator-handler.ts backend/connection-engine/api-handler.ts backend/connection-engine/fallback-task.ts backend/notifications/dispatcher.ts --bundle --platform=node --target=node22 --format=cjs --outdir=dist/lambda --outbase=backend --external:@aws-sdk/*",
     "build:frontend": "vite build frontend",
     "build": "npm run typecheck && npm run build:lambdas && npm run build:frontend",
     "cdk:synth": "npm run build:lambdas && cdk synth --app \"node --experimental-strip-types infra/cdk-app.ts\" --output dist/cdk.out",
     "cdk:deploy": "npm run build:lambdas && cdk deploy --app \"node --experimental-strip-types infra/cdk-app.ts\" --output dist/cdk.out",
-    "catalog:build": "node scripts/build-static-catalog.mjs"
+    "catalog:build": "node scripts/build-static-catalog.mjs",
+    "dev:api": "node --experimental-strip-types backend/server/dev-api.ts",
+    "dev:all": "node scripts/dev.mjs",
+    "test:unit": "node --experimental-strip-types --test tests/unit/*.test.ts",
+    "test:integration": "node --experimental-strip-types --test tests/integration/*.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.750.0",

@@ -52,17 +52,32 @@ async function findTripsForTrain(
   trainNumber: string,
   travelDate: string
 ): Promise<Trip[]> {
-  const res = await ddb.send(
-    new QueryCommand({
-      TableName: tripsTable,
-      IndexName: 'TrainDateIndex',
-      KeyConditionExpression: 'leg1TrainKey = :key',
-      ExpressionAttributeValues: {
-        ':key': `${trainNumber}#${travelDate}`,
-      },
-    })
-  );
-  return (res.Items ?? []) as Trip[];
+  const key = `${trainNumber}#${travelDate}`;
+  const [leg1Res, leg2Res] = await Promise.all([
+    ddb.send(
+      new QueryCommand({
+        TableName: tripsTable,
+        IndexName: 'TrainDateIndex',
+        KeyConditionExpression: 'leg1TrainKey = :key',
+        ExpressionAttributeValues: { ':key': key },
+      })
+    ),
+    ddb.send(
+      new QueryCommand({
+        TableName: tripsTable,
+        IndexName: 'TrainDateIndexLeg2',
+        KeyConditionExpression: 'leg2TrainKey = :key',
+        ExpressionAttributeValues: { ':key': key },
+      })
+    ).catch(() => ({ Items: [] as any[] })),
+  ]);
+  const items = [...((leg1Res.Items ?? []) as Trip[]), ...((leg2Res.Items ?? []) as Trip[])];
+  const seen = new Set<string>();
+  return items.filter((t) => {
+    if (seen.has(t.tripId)) return false;
+    seen.add(t.tripId);
+    return true;
+  });
 }
 
 export async function processObservationUpdate(
@@ -83,15 +98,26 @@ export async function processObservationUpdate(
   );
 
   const evaluations: ConnectionEvaluation[] = [];
+  const nowMs = Date.now();
 
   for (const trip of trips) {
-    const leg2Obs = await fetchLatestOfficialObservation(
-      obsTable,
-      trip.leg2.trainNumber,
-      trip.travelDate
-    );
+    const tripRecord = trip as Trip & { status?: string; expiresAtIso?: string };
+    if (tripRecord.status && tripRecord.status !== 'ACTIVE') continue;
+    if (tripRecord.expiresAtIso && Date.parse(tripRecord.expiresAtIso) <= nowMs) continue;
 
-    const evaluation = evaluateConnection(trip, observation, leg2Obs);
+    let leg1Obs: TrainObservation | null = null;
+    let leg2Obs: TrainObservation | null = null;
+    if (observation.trainNumber === trip.leg1.trainNumber) {
+      leg1Obs = observation;
+      leg2Obs = await fetchLatestOfficialObservation(obsTable, trip.leg2.trainNumber, trip.travelDate);
+    } else if (observation.trainNumber === trip.leg2.trainNumber) {
+      leg1Obs = await fetchLatestOfficialObservation(obsTable, trip.leg1.trainNumber, trip.travelDate);
+      leg2Obs = observation;
+    } else {
+      continue;
+    }
+
+    const evaluation = evaluateConnection(trip, leg1Obs, leg2Obs);
     evaluations.push(evaluation);
 
     await ddb.send(

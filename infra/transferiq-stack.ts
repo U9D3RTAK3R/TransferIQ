@@ -3,15 +3,13 @@ import { fileURLToPath } from 'node:url';
 import * as cdk from 'aws-cdk-lib';
 import * as apigwv2 from 'aws-cdk-lib/aws-apigatewayv2';
 import * as apigwv2Integrations from 'aws-cdk-lib/aws-apigatewayv2-integrations';
-import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
-import * as cloudfrontOrigins from 'aws-cdk-lib/aws-cloudfront-origins';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as lambdaEventSources from 'aws-cdk-lib/aws-lambda-event-sources';
-import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
@@ -39,12 +37,25 @@ export class TransferIqStack extends cdk.Stack {
       partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'sk', type: dynamodb.AttributeType.STRING },
       billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+      timeToLiveAttribute: 'ttlEpochSeconds',
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
     tripsTable.addGlobalSecondaryIndex({
       indexName: 'TrainDateIndex',
       partitionKey: { name: 'leg1TrainKey', type: dynamodb.AttributeType.STRING },
+    });
+    tripsTable.addGlobalSecondaryIndex({
+      indexName: 'TrainDateIndexLeg2',
+      partitionKey: { name: 'leg2TrainKey', type: dynamodb.AttributeType.STRING },
+    });
+
+    // Separate ephemeral contacts table for trip-scoped SMS opt-in (TTL backstop + hard delete on complete/expiry)
+    const tripContactsTable = new dynamodb.Table(this, 'TripContactsTable', {
+      partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
+      billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+      timeToLiveAttribute: 'ttlEpochSeconds',
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
     const alertDedupTable = new dynamodb.Table(this, 'AlertDeduplicationTable', {
@@ -54,24 +65,7 @@ export class TransferIqStack extends cdk.Stack {
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
-    // 2. Static Timetable & PWA Bucket + CloudFront
-    const staticAssetsBucket = new s3.Bucket(this, 'TransferIqStaticAssetsBucket', {
-      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
-      enforceSSL: true,
-      versioned: true,
-      removalPolicy: cdk.RemovalPolicy.DESTROY,
-      autoDeleteObjects: true,
-    });
-
-    const distribution = new cloudfront.Distribution(this, 'TransferIqCdn', {
-      defaultBehavior: {
-        origin: cloudfrontOrigins.S3BucketOrigin.withOriginAccessControl(staticAssetsBucket),
-        viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-      },
-      defaultRootObject: 'index.html',
-    });
-
-    // 3. SNS Alerts Topic
+    // 2. SNS Alerts Topic
     const alertsTopic = new sns.Topic(this, 'ConnectionAlertsTopic', {
       displayName: 'TransferIQ Fog Mode Connection Alerts',
     });
@@ -93,6 +87,15 @@ export class TransferIqStack extends cdk.Stack {
       },
     });
 
+    const liveFeedEnv = {
+      TRAIN_FEED_PROVIDER: process.env.TRAIN_FEED_PROVIDER ?? 'demo',
+      LIVE_TRAIN_API_URL: process.env.LIVE_TRAIN_API_URL ?? '',
+      LIVE_TRAIN_API_KEY: process.env.LIVE_TRAIN_API_KEY ?? '',
+      LIVE_TRAIN_AUTH_MODE: process.env.LIVE_TRAIN_AUTH_MODE ?? 'x-api-key',
+      LIVE_TRAIN_PROVIDER_NAME: process.env.LIVE_TRAIN_PROVIDER_NAME ?? 'irctc_dev',
+      LIVE_TRAIN_DATE_PARAM: process.env.LIVE_TRAIN_DATE_PARAM ?? 'date',
+    };
+
     // 5. Lambda Functions (with X-Ray tracing enabled)
     const ingestionLambda = new lambda.Function(this, 'IngestionLambda', {
       runtime: lambda.Runtime.NODEJS_22_X,
@@ -103,7 +106,7 @@ export class TransferIqStack extends cdk.Stack {
       environment: {
         OBSERVATIONS_TABLE_NAME: observationsTable.tableName,
         EVENT_BUS_NAME: eventBus.eventBusName,
-        TRAIN_FEED_PROVIDER: 'demo',
+        ...liveFeedEnv,
       },
     });
     observationsTable.grantReadWriteData(ingestionLambda);
@@ -131,11 +134,21 @@ export class TransferIqStack extends cdk.Stack {
       tracing: lambda.Tracing.ACTIVE,
       environment: {
         ALERT_DEDUP_TABLE_NAME: alertDedupTable.tableName,
+        TRIP_CONTACTS_TABLE_NAME: tripContactsTable.tableName,
         SNS_ALERTS_TOPIC_ARN: alertsTopic.topicArn,
       },
     });
     alertDedupTable.grantReadWriteData(notificationLambda);
+    tripContactsTable.grantReadData(notificationLambda);
     alertsTopic.grantPublish(notificationLambda);
+    // Direct SMS PublishCommand({ PhoneNumber }) requires sns:Publish without a TopicArn resource.
+    // Explicit Deny on topics other than alertsTopic is avoided here since SMS uses direct phone publish.
+    notificationLambda.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['sns:Publish'],
+        resources: ['*'],
+      })
+    );
 
     // 6. Step Functions State Machine (Fallback Search -> Alert Policy & SNS Dispatch)
     const searchFallbacksTask = new tasks.LambdaInvoke(this, 'SearchFallbackTrains', {
@@ -211,13 +224,17 @@ export class TransferIqStack extends cdk.Stack {
       environment: {
         OBSERVATIONS_TABLE_NAME: observationsTable.tableName,
         TRIPS_TABLE_NAME: tripsTable.tableName,
+        TRIP_CONTACTS_TABLE_NAME: tripContactsTable.tableName,
+        ALERT_DEDUP_TABLE_NAME: alertDedupTable.tableName,
         EVENT_BUS_NAME: eventBus.eventBusName,
-        TRAIN_FEED_PROVIDER: 'demo',
+        ...liveFeedEnv,
       },
     });
     observationsTable.grantReadWriteData(apiLambda);
     eventBus.grantPutEventsTo(apiLambda);
     tripsTable.grantReadWriteData(apiLambda);
+    tripContactsTable.grantReadWriteData(apiLambda);
+    alertDedupTable.grantReadWriteData(apiLambda);
 
     const httpApi = new apigwv2.HttpApi(this, 'TransferIqHttpApi', {
       corsPreflight: {
@@ -226,6 +243,7 @@ export class TransferIqStack extends cdk.Stack {
           apigwv2.CorsHttpMethod.GET,
           apigwv2.CorsHttpMethod.POST,
           apigwv2.CorsHttpMethod.PATCH,
+          apigwv2.CorsHttpMethod.DELETE,
           apigwv2.CorsHttpMethod.OPTIONS,
         ],
         allowHeaders: ['Content-Type', 'Authorization'],
@@ -236,6 +254,16 @@ export class TransferIqStack extends cdk.Stack {
       'TripApiIntegration',
       apiLambda
     );
+    httpApi.addRoutes({
+      path: '/health',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: apiIntegration,
+    });
+    httpApi.addRoutes({
+      path: '/api/health',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: apiIntegration,
+    });
     httpApi.addRoutes({
       path: '/trains/status',
       methods: [apigwv2.HttpMethod.GET],
@@ -254,6 +282,21 @@ export class TransferIqStack extends cdk.Stack {
     httpApi.addRoutes({
       path: '/trips/{tripId}',
       methods: [apigwv2.HttpMethod.PATCH],
+      integration: apiIntegration,
+    });
+    httpApi.addRoutes({
+      path: '/trips/{tripId}/notifications/sms',
+      methods: [apigwv2.HttpMethod.POST, apigwv2.HttpMethod.DELETE],
+      integration: apiIntegration,
+    });
+    httpApi.addRoutes({
+      path: '/trips/{tripId}/complete',
+      methods: [apigwv2.HttpMethod.POST],
+      integration: apiIntegration,
+    });
+    httpApi.addRoutes({
+      path: '/webhooks/sms/inbound',
+      methods: [apigwv2.HttpMethod.POST],
       integration: apiIntegration,
     });
 
@@ -292,7 +335,5 @@ export class TransferIqStack extends cdk.Stack {
     // Stack Outputs
     new cdk.CfnOutput(this, 'HttpApiUrl', { value: httpApi.apiEndpoint });
     new cdk.CfnOutput(this, 'AlertsTopicArn', { value: alertsTopic.topicArn });
-    new cdk.CfnOutput(this, 'CdnDomainName', { value: distribution.distributionDomainName });
-    new cdk.CfnOutput(this, 'StaticBucketName', { value: staticAssetsBucket.bucketName });
   }
 }

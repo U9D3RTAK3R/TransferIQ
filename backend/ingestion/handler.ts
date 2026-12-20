@@ -19,18 +19,38 @@ const VALID_AUTH_MODES = new Set<ThirdPartyAuthMode>([
 ]);
 
 export function selectAdapter(): TrainStatusAdapter {
-  const mode = process.env.TRAIN_FEED_PROVIDER ?? 'demo';
-  if (mode === 'authorized_ntes' || mode === 'third_party') {
-    const rawAuthMode = (process.env.AUTHORIZED_FEED_AUTH_MODE ?? 'bearer') as ThirdPartyAuthMode;
+  const mode = (process.env.TRAIN_FEED_PROVIDER ?? 'demo').trim();
+  const baseUrl = process.env.LIVE_TRAIN_API_URL ?? process.env.AUTHORIZED_FEED_BASE_URL;
+  const isLiveMode =
+    mode === 'live' ||
+    mode === 'authorized_ntes' ||
+    mode === 'third_party' ||
+    (mode !== 'demo' && Boolean(baseUrl));
+
+  if (isLiveMode) {
+    const rawAuthMode = (
+      process.env.LIVE_TRAIN_AUTH_MODE ??
+      process.env.AUTHORIZED_FEED_AUTH_MODE ??
+      'bearer'
+    ) as ThirdPartyAuthMode;
     return new AuthorizedFeedAdapter({
-      baseUrl: process.env.AUTHORIZED_FEED_BASE_URL,
-      apiKey: process.env.AUTHORIZED_FEED_API_KEY,
-      providerName: process.env.AUTHORIZED_FEED_PROVIDER_NAME || 'authorized_ntes_adapter',
-      statusPath: process.env.AUTHORIZED_FEED_STATUS_PATH || '/v1/trains/status',
+      baseUrl,
+      apiKey: process.env.LIVE_TRAIN_API_KEY ?? process.env.AUTHORIZED_FEED_API_KEY,
+      providerName:
+        process.env.LIVE_TRAIN_PROVIDER_NAME ??
+        process.env.AUTHORIZED_FEED_PROVIDER_NAME ??
+        'authorized_ntes_adapter',
+      statusPath:
+        process.env.LIVE_TRAIN_STATUS_PATH ??
+        process.env.AUTHORIZED_FEED_STATUS_PATH ??
+        '/v1/trains/status',
       authMode: VALID_AUTH_MODES.has(rawAuthMode) ? rawAuthMode : 'bearer',
-      rapidApiHost: process.env.AUTHORIZED_FEED_RAPIDAPI_HOST,
-      trainParam: process.env.AUTHORIZED_FEED_TRAIN_PARAM,
-      dateParam: process.env.AUTHORIZED_FEED_DATE_PARAM,
+      rapidApiHost:
+        process.env.LIVE_TRAIN_RAPIDAPI_HOST ?? process.env.AUTHORIZED_FEED_RAPIDAPI_HOST,
+      trainParam:
+        process.env.LIVE_TRAIN_TRAIN_PARAM ?? process.env.AUTHORIZED_FEED_TRAIN_PARAM,
+      dateParam:
+        process.env.LIVE_TRAIN_DATE_PARAM ?? process.env.AUTHORIZED_FEED_DATE_PARAM,
       apiKeyParam: process.env.AUTHORIZED_FEED_API_KEY_PARAM,
     });
   }

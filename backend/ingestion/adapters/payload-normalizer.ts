@@ -263,12 +263,25 @@ export function normalizeThirdPartyResponse(
     ? Math.max(0, Math.min(1, rawConfidence))
     : 0.95;
 
+  const rawDistance = Number(nested.totalDistanceKm ?? root.totalDistanceKm);
+  const totalDistanceKm =
+    Number.isFinite(rawDistance) && rawDistance > 0 ? rawDistance : undefined;
+  const rawStops = Array.isArray(nested.stops)
+    ? nested.stops
+    : Array.isArray(root.stops)
+      ? root.stops
+      : undefined;
+
   return {
     trainNumber:
       pickFirstString(nested, ['trainNumber', 'train_number']) ?? context.trainNumber,
     travelDate:
       pickFirstString(nested, ['travelDate', 'travel_date', 'startDate']) ?? context.travelDate,
     currentStationCode,
+    ...(currentStationCode ? { currentLocation: currentStationCode } : {}),
+    ...(locationStatus ? { locationStatus } : {}),
+    ...(totalDistanceKm !== undefined ? { totalDistanceKm } : {}),
+    ...(rawStops ? { stops: rawStops } : {}),
     delayMinutes,
     provenance: {
       provider: context.providerName,
