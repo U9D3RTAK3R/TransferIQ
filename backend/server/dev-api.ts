@@ -9,6 +9,7 @@ import { MockSmsSender } from './notifier.ts';
 import { SnsSmsSender } from './sns-notifier.ts';
 import {
   fetchIrctcCorridorTrains,
+  fetchIrctcStations,
   fetchIrctcTrainSchedule,
   isIrctcCatalogConfigured,
 } from './irctc-catalog.ts';
@@ -68,6 +69,23 @@ export function createApiServer(opts?: { store?: ReturnType<typeof createStore>;
       const to = url.searchParams.get('to') ?? '';
       return json(res, 200, { trains: listCorridorTrains(catalog, from, to) });
     }
+    if (method === 'GET' && url.pathname === '/api/catalog/stations') {
+      const query = (url.searchParams.get('q') ?? '').trim();
+      if (!query || !isIrctcCatalogConfigured()) {
+        return json(res, 200, { source: 'irctc', available: false, stations: [] });
+      }
+      try {
+        const stations = await fetchIrctcStations(query);
+        return json(res, 200, { source: 'irctc', available: true, stations });
+      } catch (error) {
+        return json(res, 200, {
+          source: 'irctc',
+          available: false,
+          stations: [],
+          error: error instanceof Error ? error.message : 'irctc.dev stations unavailable',
+        });
+      }
+    }
     if (method === 'GET' && url.pathname === '/api/catalog/corridor') {
       const from = (url.searchParams.get('from') ?? '').trim();
       const to = (url.searchParams.get('to') ?? '').trim();
@@ -83,7 +101,7 @@ export function createApiServer(opts?: { store?: ReturnType<typeof createStore>;
       } catch (error) {
         return json(res, 200, {
           source: 'irctc',
-          available: true,
+          available: false,
           trains: [],
           error: error instanceof Error ? error.message : 'irctc.dev catalog unavailable',
         });
@@ -102,7 +120,7 @@ export function createApiServer(opts?: { store?: ReturnType<typeof createStore>;
       } catch (error) {
         return json(res, 200, {
           source: 'irctc',
-          available: true,
+          available: false,
           schedule: null,
           error: error instanceof Error ? error.message : 'irctc.dev catalog unavailable',
         });

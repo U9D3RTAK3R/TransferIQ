@@ -270,6 +270,21 @@ export class TransferIqStack extends cdk.Stack {
       integration: apiIntegration,
     });
     httpApi.addRoutes({
+      path: '/catalog/stations',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: apiIntegration,
+    });
+    httpApi.addRoutes({
+      path: '/catalog/corridor',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: apiIntegration,
+    });
+    httpApi.addRoutes({
+      path: '/catalog/trains/{trainNo}',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: apiIntegration,
+    });
+    httpApi.addRoutes({
       path: '/trips',
       methods: [apigwv2.HttpMethod.POST],
       integration: apiIntegration,

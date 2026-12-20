@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   irctcCorridorTrainToSchedule,
+  isUsableIrctcCorridorTrain,
   normalizeIrctcCorridorTrains,
   normalizeIrctcTrainSchedule,
 } from '../../backend/catalog/irctc-normalizer.ts';
 import {
   clearIrctcCatalogCache,
   fetchIrctcCorridorTrains,
+  fetchIrctcStations,
   fetchIrctcTrainSchedule,
 } from '../../backend/server/irctc-catalog.ts';
 
@@ -136,5 +138,83 @@ test('fetches irctc.dev catalog with auth header and caches results', async () =
   assert.equal(schedule?.stops.length, 2);
   assert.equal(scheduleCached?.stops.length, 2);
   assert.equal(calls, 2);
+  clearIrctcCatalogCache();
+});
+
+test('drops corridor trains without valid results and keeps newer Vande Bharat trains', async () => {
+  clearIrctcCatalogCache();
+  const fetchImpl = (async () =>
+    new Response(
+      JSON.stringify({
+        success: true,
+        data: [
+          {
+            trainNo: '22301',
+            trainName: 'VANDE BHARAT EX',
+            fromStation: 'HWH',
+            toStation: 'MLDT',
+            departure: '06:00',
+            arrival: '09:30',
+          },
+          {
+            trainNo: '99991',
+            trainName: 'NO ARRIVAL',
+            fromStation: 'HWH',
+            toStation: 'MLDT',
+            departure: '07:00',
+            arrival: null,
+          },
+          {
+            trainNo: '99992',
+            trainName: 'NO DEPARTURE',
+            fromStation: 'HWH',
+            toStation: 'MLDT',
+            departure: null,
+            arrival: '11:00',
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    )) as typeof fetch;
+
+  const opts = { baseUrl: 'https://api.irctc.dev', apiKey: 'test-key', fetchImpl, nowMs: 2_000 };
+  const trains = await fetchIrctcCorridorTrains('HWH', 'MLDT', opts);
+  assert.deepEqual(
+    trains.map((t) => t.trainNumber),
+    ['22301']
+  );
+  assert.equal(isUsableIrctcCorridorTrain(trains[0]), true);
+  assert.equal(
+    isUsableIrctcCorridorTrain({ ...trains[0], trainNumber: '1', departure: null }),
+    false
+  );
+  clearIrctcCatalogCache();
+});
+
+test('normalizes and caches irctc station autocomplete results', async () => {
+  clearIrctcCatalogCache();
+  let calls = 0;
+  const fetchImpl = (async (input: string | URL | Request) => {
+    calls += 1;
+    const url = String(input);
+    assert.match(url, /\/api\/v1\/trains\/stations\?q=how/);
+    return new Response(
+      JSON.stringify({
+        success: true,
+        data: [
+          { code: 'hwh', name: 'Howrah Jn', state: 'West Bengal' },
+          { code: 'HWH', name: 'Duplicate Howrah' },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  const opts = { baseUrl: 'https://api.irctc.dev', apiKey: 'test-key', fetchImpl, nowMs: 3_000 };
+  const stations = await fetchIrctcStations('how', opts);
+  const cached = await fetchIrctcStations('how', opts);
+  assert.deepEqual(stations, [{ code: 'HWH', name: 'Howrah Jn', state: 'West Bengal' }]);
+  assert.deepEqual(cached, stations);
+  assert.equal(calls, 1);
   clearIrctcCatalogCache();
 });

@@ -899,6 +899,7 @@ export function App() {
   const availableStations = useMemo(() => {
     if (!fullCatalog) return [];
     const { stations, stationTrains, trains } = fullCatalog;
+    const hasStationTrainIndex = Object.keys(stationTrains).length > 0;
     const trainByNo = new Map(trains.map((t) => [t.trainNumber, t]));
     const majorTypes = new Set(['Raj', 'Shtb', 'Drnt', 'JShtb', 'SKr', 'GR', 'SF', 'Exp', 'Mail']);
     const scoreCache = new Map<string, number>();
@@ -918,7 +919,7 @@ export function App() {
     };
 
     return stations
-      .filter((s) => (stationTrains[s.code]?.length ?? 0) > 0)
+      .filter((s) => !hasStationTrainIndex || (stationTrains[s.code]?.length ?? 0) > 0)
       .sort((a, b) => {
         const diff = stationScore(b.code) - stationScore(a.code);
         return diff !== 0 ? diff : a.code.localeCompare(b.code);
@@ -1251,13 +1252,13 @@ export function App() {
 
   const nowIso = useMemo(() => new Date(nowTickMs).toISOString(), [nowTickMs]);
 
-  // Listen to browser online/offline transitions and silently re-fetch on reconnect
+  // Listen to browser online/offline transitions. Reconnect does not fetch
+  // live train status automatically; the user triggers Search / Reload.
   useEffect(() => {
     const onOnline = async () => {
       const hasInternet = await checkInternetConnectivity();
       setIsBrowserOffline(!hasInternet);
       clearLiveApiCache();
-      setLiveRefreshTick((t) => t + 1);
       const pending = await listPendingMutations();
       for (const item of pending) {
         const ok = await reconcilePendingMutation(item);
@@ -1281,7 +1282,7 @@ export function App() {
 
   // Fetch live Leg 1 + Leg 2 train observations ONLY on manual Search / Reload click
   useEffect(() => {
-    if (!areAllTrainIdentitiesReady || liveRefreshTick === 0) {
+    if (!areAllTrainIdentitiesReady || !isSearchCommitted || liveRefreshTick === 0) {
       setIsFetchingLive(false);
       return;
     }
@@ -1447,7 +1448,7 @@ export function App() {
       cancelled = true;
       controller.abort();
     };
-  }, [liveRefreshTick]);
+  }, [liveRefreshTick, isSearchCommitted]);
 
   // Sync updated trip preferences to AWS backend when configured
   // Trip sync is consolidated through createServerTrip (POST /api/trips) below.
@@ -1700,12 +1701,15 @@ export function App() {
     activeEval && hasLiveForTrip && activeEval.riskLevel === 'SAFE' && !isSlightlyUncertain
   );
 
+  // Reset transient verdict state when trip builder inputs change. Do NOT
+  // trigger a live fetch here: only the manual Search / Reload buttons fetch.
   useEffect(() => {
     if (!hasMountedTripBuilderRef.current) {
       hasMountedTripBuilderRef.current = true;
       return;
     }
     clearLiveApiCache();
+    setCommittedSearchKey('');
     lastVerdictStateRef.current = 'none';
     hasCelebratedThisLoadRef.current = false;
     setActiveInAppAlert(null);
@@ -1713,7 +1717,6 @@ export function App() {
     if (typeof navigator !== 'undefined' && navigator.onLine) {
       setIsBrowserOffline(false);
     }
-    setLiveRefreshTick((t) => t + 1);
   }, [
     origin,
     interchange,
@@ -1843,12 +1846,14 @@ export function App() {
     setLeg2TrainNo(nextTrain);
     const sched =
       staticFallbackSchedules.find((s) => s.trainNumber === nextTrain) ?? null;
-    const depTime =
+    const departureTime =
       sched?.stops.find((s) => s.stationCode === interchange)?.scheduledDeparture ??
-      leg2DepartureTime;
-    const nextKey = `${origin}|${interchange}|${destination}|${travelDate}|${leg1TrainNo}|${nextTrain}|${leg1DepartureTime}|${depTime}`;
-    setCommittedSearchKey(nextKey);
-    triggerTrainReloadEvaluation();
+      sched?.stops.find((s) => s.stationCode === interchange)?.scheduledArrival ??
+      null;
+    if (departureTime && departureTime !== leg2DepartureTime) {
+      setLeg2DepartureTime(departureTime);
+    }
+    // Wait for the user to press Search; selecting a train is not a fetch trigger.
   };
 
   const handleReloadLive = () => {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fallbackSearchTaskHandler } from '../../backend/connection-engine/fallback-task.ts';
 import { apiHandler } from '../../backend/connection-engine/api-handler.ts';
+import { clearIrctcCatalogCache } from '../../backend/server/irctc-catalog.ts';
 import { buildIstIsoTimestamp, evaluateConnection, type Trip } from '../../backend/domain/index.ts';
 
 function makeTrip(): Trip {
@@ -73,4 +74,54 @@ test('apiHandler validates SMS opt-in consent and phone format before DynamoDB a
     body: '{}',
   });
   assert.equal(inbound.statusCode, 501);
+});
+
+test('apiHandler exposes catalog proxy routes and reports unconfigured irctc as unavailable', async () => {
+  const envKeys = [
+    'IRCTC_CATALOG_BASE_URL',
+    'IRCTC_CATALOG_API_KEY',
+    'LIVE_TRAIN_API_URL',
+    'LIVE_TRAIN_API_KEY',
+    'AUTHORIZED_FEED_BASE_URL',
+    'AUTHORIZED_FEED_API_KEY',
+  ] as const;
+  const previous = new Map<string, string | undefined>();
+  for (const key of envKeys) {
+    previous.set(key, process.env[key]);
+    delete process.env[key];
+  }
+  clearIrctcCatalogCache();
+  try {
+    const corridor = await apiHandler({
+      routeKey: 'GET /catalog/corridor',
+      queryStringParameters: { from: 'HWH', to: 'MLDT' },
+    });
+    assert.equal(corridor.statusCode, 200);
+    const corridorBody = JSON.parse(corridor.body);
+    assert.equal(corridorBody.available, false);
+    assert.deepEqual(corridorBody.trains, []);
+
+    const schedule = await apiHandler({
+      routeKey: 'GET /catalog/trains/{trainNo}',
+      pathParameters: { trainNo: '22301' },
+    });
+    assert.equal(schedule.statusCode, 200);
+    const scheduleBody = JSON.parse(schedule.body);
+    assert.equal(scheduleBody.available, false);
+    assert.equal(scheduleBody.schedule, null);
+
+    const stations = await apiHandler({
+      routeKey: 'GET /catalog/stations',
+      queryStringParameters: { q: 'how' },
+    });
+    assert.equal(stations.statusCode, 200);
+    assert.equal(JSON.parse(stations.body).available, false);
+  } finally {
+    clearIrctcCatalogCache();
+    for (const key of envKeys) {
+      const value = previous.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });

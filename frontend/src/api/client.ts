@@ -9,9 +9,17 @@ import {
   normalizeThirdPartyResponse,
   type ThirdPartyAuthMode,
 } from '../../../backend/ingestion/adapters/payload-normalizer.ts';
-import type { PendingSyncMutation } from '../offline/journey-pack-store';
+import type { PendingSyncMutation } from '../offline/journey-pack-store.ts';
 
-const API_BASE_URL = ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '').replace(/\/+$/, '');
+const viteEnv = (
+  import.meta as ImportMeta & { env?: Record<string, string | boolean | undefined> }
+).env ?? {};
+const viteString = (key: string): string => {
+  const value = viteEnv[key];
+  return typeof value === 'string' ? value : '';
+};
+const IS_DEV = Boolean(viteEnv.DEV);
+const API_BASE_URL = viteString('VITE_API_BASE_URL').replace(/\/+$/, '');
 
 function buildBackendUrl(path: string): string {
   const normalized = path.startsWith('/') ? path : `/${path}`;
@@ -25,20 +33,16 @@ function buildBackendUrl(path: string): string {
   }
   return `${API_BASE_URL}${normalized}`;
 }
-const ENV_LIVE_API_URL = (import.meta.env.VITE_LIVE_TRAIN_API_URL as string | undefined) ?? '';
-const ENV_LIVE_PNR_API_URL = (import.meta.env.VITE_LIVE_PNR_API_URL as string | undefined) ?? '';
-const ENV_LIVE_API_KEY = (import.meta.env.VITE_LIVE_TRAIN_API_KEY as string | undefined) ?? '';
+const ENV_LIVE_API_URL = viteString('VITE_LIVE_TRAIN_API_URL');
+const ENV_LIVE_PNR_API_URL = viteString('VITE_LIVE_PNR_API_URL');
+const ENV_LIVE_API_KEY = viteString('VITE_LIVE_TRAIN_API_KEY');
 const ENV_LIVE_AUTH_MODE =
-  ((import.meta.env.VITE_LIVE_TRAIN_AUTH_MODE as string | undefined) as ThirdPartyAuthMode | undefined) ??
+  ((viteString('VITE_LIVE_TRAIN_AUTH_MODE') || undefined) as ThirdPartyAuthMode | undefined) ??
   'bearer';
-const ENV_LIVE_PROVIDER_NAME =
-  (import.meta.env.VITE_LIVE_TRAIN_PROVIDER_NAME as string | undefined) ?? 'Live Rail Feed';
-const ENV_LIVE_RAPIDAPI_HOST =
-  (import.meta.env.VITE_LIVE_TRAIN_RAPIDAPI_HOST as string | undefined) ?? '';
-const ENV_LIVE_TRAIN_PARAM =
-  (import.meta.env.VITE_LIVE_TRAIN_PARAM as string | undefined) ?? 'trainNumber';
-const ENV_LIVE_DATE_PARAM =
-  (import.meta.env.VITE_LIVE_DATE_PARAM as string | undefined) ?? 'travelDate';
+const ENV_LIVE_PROVIDER_NAME = viteString('VITE_LIVE_TRAIN_PROVIDER_NAME') || 'Live Rail Feed';
+const ENV_LIVE_RAPIDAPI_HOST = viteString('VITE_LIVE_TRAIN_RAPIDAPI_HOST');
+const ENV_LIVE_TRAIN_PARAM = viteString('VITE_LIVE_TRAIN_PARAM') || 'trainNumber';
+const ENV_LIVE_DATE_PARAM = viteString('VITE_LIVE_DATE_PARAM') || 'travelDate';
 
 const LAST_CONNECTED_STORAGE_KEY = 'transferiq:last_connected_at';
 const LIVE_OBSERVATIONS_STORAGE_KEY = 'transferiq:live_observations_v1';
@@ -474,7 +478,7 @@ export async function fetchLiveTrainObservation(
       );
 
       let targetUrl = req.url;
-      if (import.meta.env.DEV && targetUrl.startsWith('https://api.irctc.dev/')) {
+      if (IS_DEV && targetUrl.startsWith('https://api.irctc.dev/')) {
         targetUrl = targetUrl.replace('https://api.irctc.dev', '/api/irctc');
       }
 
@@ -664,7 +668,7 @@ function resolvePnrEndpointUrl(pnr: string, travelDate: string, config: LiveFeed
     url.searchParams.set('apiKey', config.apiKey.trim());
   }
   let targetUrl = url.toString();
-  if (import.meta.env.DEV && targetUrl.startsWith('https://api.irctc.dev/')) {
+  if (IS_DEV && targetUrl.startsWith('https://api.irctc.dev/')) {
     targetUrl = targetUrl.replace('https://api.irctc.dev', '/api/irctc');
   }
   return targetUrl;

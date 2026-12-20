@@ -598,7 +598,8 @@ export function HomeScreen() {
     return () => clearInterval(timer);
   }, []);
 
-  // Listen to NetInfo connectivity changes for silent auto-reconnection
+  // Listen to NetInfo connectivity changes for connection state only. Reconnect
+  // does not fetch live train status automatically; Search / Reload does.
   useEffect(() => {
     const unsubscribe = NetInfo.addEventListener((state) => {
       const online = state.isConnected !== false && state.isInternetReachable !== false;
@@ -609,7 +610,6 @@ export function HomeScreen() {
         setDismissedOfflineToast(false);
       } else {
         clearLiveApiCache();
-        setLiveRefreshTick((t) => t + 1);
       }
     });
     return () => unsubscribe();
@@ -715,6 +715,7 @@ export function HomeScreen() {
   const availableStations = useMemo(() => {
     if (!fullCatalog) return [];
     const { stations, stationTrains, trains } = fullCatalog;
+    const hasStationTrainIndex = Object.keys(stationTrains).length > 0;
     const trainByNo = new Map(trains.map((t) => [t.trainNumber, t]));
     const majorTypes = new Set([
       'Raj',
@@ -744,7 +745,7 @@ export function HomeScreen() {
     };
 
     return stations
-      .filter((s) => (stationTrains[s.code]?.length ?? 0) > 0)
+      .filter((s) => !hasStationTrainIndex || (stationTrains[s.code]?.length ?? 0) > 0)
       .sort((a, b) => {
         const diff = stationScore(b.code) - stationScore(a.code);
         return diff !== 0 ? diff : a.code.localeCompare(b.code);
@@ -1082,9 +1083,24 @@ export function HomeScreen() {
     areAllTrainIdentitiesReady && committedSearchKey === currentSearchKey
   );
 
+  // Clear any previous commitment when builder inputs change so returning to an
+  // old route never auto-fetches; the user must press Search again.
+  useEffect(() => {
+    setCommittedSearchKey('');
+  }, [
+    origin,
+    interchange,
+    destination,
+    travelDate,
+    leg1TrainNo,
+    leg2TrainNo,
+    leg1DepartureTime,
+    leg2DepartureTime,
+  ]);
+
   // Fetch live Leg 1 + Leg 2 train observations ONLY on manual Search / Reload click
   useEffect(() => {
-    if (!areAllTrainIdentitiesReady || liveRefreshTick === 0) {
+    if (!areAllTrainIdentitiesReady || !isSearchCommitted || liveRefreshTick === 0) {
       setIsFetchingLive(false);
       return;
     }
@@ -1232,7 +1248,7 @@ export function HomeScreen() {
       cancelled = true;
       controller.abort();
     };
-  }, [liveRefreshTick]);
+  }, [liveRefreshTick, isSearchCommitted]);
 
   const liveLeg1Observation = areAllTrainIdentitiesReady
     ? (liveObservationsByKey[`${leg1TrainNo}#${travelDate}`] ?? null)
@@ -2278,6 +2294,7 @@ export function HomeScreen() {
               if (!areAllTrainIdentitiesReady) return;
               clearLiveApiCache();
               lastVerdictStateRef.current = 'none';
+              setCommittedSearchKey(currentSearchKey);
               setLiveRefreshTick((t) => t + 1);
             }}
             tintColor={palette.ink}
@@ -2864,6 +2881,7 @@ export function HomeScreen() {
                       if (!areAllTrainIdentitiesReady || isFetchingLive) return;
                       clearLiveApiCache();
                       lastVerdictStateRef.current = 'none';
+                      setCommittedSearchKey(currentSearchKey);
                       setLiveRefreshTick((t) => t + 1);
                     }}
                   />

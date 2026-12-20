@@ -24,6 +24,12 @@ import {
 import { persistAndPublishObservation, selectAdapter } from '../ingestion/handler.ts';
 import { findFallbackServices } from './fallback-search.ts';
 import { reconcileTripUpdate } from './evaluator-handler.ts';
+import {
+  fetchIrctcCorridorTrains,
+  fetchIrctcStations,
+  fetchIrctcTrainSchedule,
+  isIrctcCatalogConfigured,
+} from '../server/irctc-catalog.ts';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 
@@ -105,6 +111,73 @@ export async function apiHandler(event: ApiGatewayHttpEvent): Promise<ApiGateway
 
   if (normalizedRouteKey === 'GET /health') {
     return respond(200, { ok: true, serverTimeIso: new Date().toISOString() });
+  }
+
+  if (normalizedRouteKey === 'GET /catalog/stations') {
+    const query = event.queryStringParameters?.q?.trim() ?? '';
+    if (!query || !isIrctcCatalogConfigured()) {
+      return respond(200, { source: 'irctc', available: false, stations: [] });
+    }
+    try {
+      const stations = await fetchIrctcStations(query);
+      return respond(200, { source: 'irctc', available: true, stations });
+    } catch (error) {
+      return respond(200, {
+        source: 'irctc',
+        available: false,
+        stations: [],
+        error: error instanceof Error ? error.message : 'irctc.dev stations unavailable',
+      });
+    }
+  }
+
+  if (normalizedRouteKey === 'GET /catalog/corridor') {
+    const from = event.queryStringParameters?.from?.trim() ?? '';
+    const to = event.queryStringParameters?.to?.trim() ?? '';
+    const date = event.queryStringParameters?.date?.trim() || undefined;
+    if (!from || !to) return respond(400, { error: 'Missing from or to station code' });
+    if (!isIrctcCatalogConfigured()) {
+      return respond(200, { source: 'irctc', available: false, trains: [] });
+    }
+    try {
+      const trains = await fetchIrctcCorridorTrains(from, to, { date });
+      return respond(200, { source: 'irctc', available: true, trains });
+    } catch (error) {
+      return respond(200, {
+        source: 'irctc',
+        available: false,
+        trains: [],
+        error: error instanceof Error ? error.message : 'irctc.dev catalog unavailable',
+      });
+    }
+  }
+
+  if (
+    normalizedRouteKey === 'GET /catalog/trains/{trainNo}' ||
+    normalizedRouteKey.startsWith('GET /catalog/trains/')
+  ) {
+    const routeTrainNumber =
+      normalizedRouteKey === 'GET /catalog/trains/{trainNo}'
+        ? undefined
+        : normalizedRouteKey.slice('GET /catalog/trains/'.length);
+    const trainNumber =
+      event.pathParameters?.trainNo?.trim() ??
+      (routeTrainNumber ? decodeURIComponent(routeTrainNumber).trim() : '');
+    if (!trainNumber) return respond(400, { error: 'Missing train number' });
+    if (!isIrctcCatalogConfigured()) {
+      return respond(200, { source: 'irctc', available: false, schedule: null });
+    }
+    try {
+      const schedule = await fetchIrctcTrainSchedule(trainNumber);
+      return respond(200, { source: 'irctc', available: true, schedule });
+    } catch (error) {
+      return respond(200, {
+        source: 'irctc',
+        available: false,
+        schedule: null,
+        error: error instanceof Error ? error.message : 'irctc.dev catalog unavailable',
+      });
+    }
   }
 
   if (normalizedRouteKey === 'GET /trains/status') {

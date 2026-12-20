@@ -1,7 +1,11 @@
 import type { CatalogSource } from '../connection-engine/static-catalog-loader.ts';
 import { irctcCorridorTrainToSchedule } from '../catalog/irctc-normalizer.ts';
 import type { StationMetadata, TrainSchedule, Trip } from '../domain/index.ts';
-import { fetchIrctcCorridorTrains, fetchIrctcTrainSchedule } from './irctc-catalog.ts';
+import {
+  fetchIrctcCorridorTrains,
+  fetchIrctcTrainSchedule,
+  isIrctcCatalogConfigured,
+} from './irctc-catalog.ts';
 
 function corridorKey(from: string, to: string): string {
   return `${from.trim().toUpperCase()}->${to.trim().toUpperCase()}`;
@@ -9,9 +13,10 @@ function corridorKey(from: string, to: string): string {
 
 /**
  * Wraps the static DataMeet catalog with in-memory overlays populated from
- * irctc.dev on demand. Static schedules always take precedence so existing
- * routes remain deterministic; newer trains not present in DataMeet are added
- * to both schedule lookups and corridor fallback discovery.
+ * irctc.dev on demand. When irctc.dev responds for a corridor, its results
+ * replace the stale static corridor list so new trains appear and invalid
+ * trains disappear. Static data remains available when irctc.dev is not
+ * configured or the corridor has not been fetched.
  */
 export class AugmentedCatalogSource implements CatalogSource {
   private readonly base: CatalogSource;
@@ -35,40 +40,43 @@ export class AugmentedCatalogSource implements CatalogSource {
   getTrainSchedule(trainNumber: string): TrainSchedule | null {
     const clean = trainNumber.trim();
     if (!clean) return null;
-    return this.base.getTrainSchedule(clean) ?? this.remoteSchedules.get(clean) ?? null;
+    return this.remoteSchedules.get(clean) ?? this.base.getTrainSchedule(clean) ?? null;
   }
 
   getCorridorSchedules(fromStation: string, toStation: string): TrainSchedule[] {
     const baseSchedules = this.base.getCorridorSchedules(fromStation, toStation);
-    const extra = this.remoteCorridors.get(corridorKey(fromStation, toStation)) ?? [];
-    if (extra.length === 0) return baseSchedules;
-
-    const merged = new Map<string, TrainSchedule>();
-    for (const schedule of baseSchedules) merged.set(schedule.trainNumber, schedule);
-    for (const schedule of extra) {
-      if (!merged.has(schedule.trainNumber)) merged.set(schedule.trainNumber, schedule);
-    }
-    return Array.from(merged.values());
+    const extra = this.remoteCorridors.get(corridorKey(fromStation, toStation));
+    if (!extra) return baseSchedules;
+    return extra;
   }
 
   async ensureTrainSchedule(trainNumber: string): Promise<TrainSchedule | null> {
     const clean = trainNumber.trim();
     if (!clean) return null;
-    const existing = this.getTrainSchedule(clean);
-    if (existing) return existing;
+
+    const remoteExisting = this.remoteSchedules.get(clean);
+    if (remoteExisting) return remoteExisting;
+
+    const baseExisting = this.base.getTrainSchedule(clean);
+    if (!isIrctcCatalogConfigured()) return baseExisting;
 
     const pending = this.pendingSchedules.get(clean);
     if (pending) return pending;
 
-    const promise = fetchIrctcTrainSchedule(clean)
-      .then((schedule) => {
-        if (schedule) this.remoteSchedules.set(schedule.trainNumber, schedule);
-        return schedule;
-      })
-      .catch(() => null)
-      .finally(() => {
-        this.pendingSchedules.delete(clean);
-      });
+    const promise = (async () => {
+      try {
+        const schedule = await fetchIrctcTrainSchedule(clean);
+        if (schedule) {
+          this.remoteSchedules.set(schedule.trainNumber, schedule);
+          return schedule;
+        }
+      } catch {
+        // Fall back to the static schedule while the remote catalog is unavailable.
+      }
+      return baseExisting;
+    })().finally(() => {
+      this.pendingSchedules.delete(clean);
+    });
     this.pendingSchedules.set(clean, promise);
     return promise;
   }
@@ -80,6 +88,7 @@ export class AugmentedCatalogSource implements CatalogSource {
 
     const key = corridorKey(from, to);
     if (this.remoteCorridors.has(key)) return;
+    if (!isIrctcCatalogConfigured()) return;
 
     const pending = this.pendingCorridors.get(key);
     if (pending) return pending;
@@ -87,7 +96,7 @@ export class AugmentedCatalogSource implements CatalogSource {
     const promise = fetchIrctcCorridorTrains(from, to)
       .then((trains) => {
         const schedules = trains
-          .filter((train) => train.departure !== null || train.arrival !== null)
+          .filter((train) => train.departure !== null && train.arrival !== null)
           .map(irctcCorridorTrainToSchedule);
         this.remoteCorridors.set(key, schedules);
       })

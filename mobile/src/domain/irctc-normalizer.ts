@@ -1,5 +1,11 @@
 import type { TrainSchedule, TrainStop } from './models';
 
+export interface IrctcStationSummary {
+  code: string;
+  name: string;
+  state: string | null;
+}
+
 export interface IrctcCorridorTrain {
   trainNumber: string;
   trainName: string;
@@ -12,6 +18,50 @@ export interface IrctcCorridorTrain {
   distanceKm: number | null;
   durationMinutes: number | null;
   trainType: string | null;
+}
+
+/**
+ * A corridor entry is only useful if the API returned usable times and
+ * distinct endpoints. Trains without valid results are removed from lists.
+ */
+export function isUsableIrctcCorridorTrain(train: IrctcCorridorTrain): boolean {
+  return Boolean(
+    train.trainNumber &&
+      train.fromStation &&
+      train.toStation &&
+      train.fromStation !== train.toStation &&
+      train.departure !== null &&
+      train.arrival !== null
+  );
+}
+
+export function normalizeIrctcStations(rawPayload: unknown): IrctcStationSummary[] {
+  const root = asRecord(rawPayload);
+  const rawList = Array.isArray(rawPayload)
+    ? rawPayload
+    : Array.isArray(root?.data)
+      ? root.data
+      : Array.isArray(root?.stations)
+        ? root.stations
+        : [];
+  const seen = new Set<string>();
+  const stations: IrctcStationSummary[] = [];
+  for (const item of rawList) {
+    const rec = asRecord(item);
+    if (!rec) continue;
+    const rawCode = asNonEmptyString(rec.code ?? rec.stationCode ?? rec.station_code);
+    const rawName = asNonEmptyString(rec.name ?? rec.stationName ?? rec.station_name);
+    if (!rawCode || !rawName) continue;
+    const code = rawCode.toUpperCase();
+    if (seen.has(code)) continue;
+    seen.add(code);
+    stations.push({
+      code,
+      name: rawName,
+      state: asNonEmptyString(rec.state),
+    });
+  }
+  return stations;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -168,7 +218,17 @@ export function normalizeIrctcTrainSchedule(
       return a.index - b.index;
     });
 
+  const toMinutes = (time: string | null): number | null => {
+    if (!time) return null;
+    const [hh, mm] = time.split(':').map((part) => Number.parseInt(part, 10));
+    if (!Number.isFinite(hh) || !Number.isFinite(mm)) return null;
+    return hh * 60 + mm;
+  };
+
   const stops: TrainStop[] = [];
+  let previousEventMinutes: number | null = null;
+  let previousEventDay = 0;
+
   for (const { rec } of ordered) {
     const stationCode = normalizeStationCode(
       rec.code ?? rec.stationCode ?? rec.station_code ?? rec.station
@@ -179,11 +239,58 @@ export function normalizeIrctcTrainSchedule(
     const scheduledDeparture = cleanTime(rec.departure ?? rec.scheduledDeparture);
     if (scheduledArrival === null && scheduledDeparture === null) continue;
 
-    const arrivalDayOffset = asNumber(rec.arrivalDayOffset);
-    const dayOffset = asInt(
-      arrivalDayOffset ?? rec.dayOffset ?? rec.day ?? rec.departureDayOffset,
-      0
-    );
+    const explicitArrivalDay = asNumber(rec.arrivalDayOffset);
+    const explicitDepartureDay = asNumber(rec.departureDayOffset);
+    const sharedDayRaw = asNumber(rec.dayOffset ?? rec.day);
+    const arrivalMinutes = toMinutes(scheduledArrival);
+    const departureMinutes = toMinutes(scheduledDeparture);
+
+    // irctc.dev's train detail endpoint omits day offsets for most stops. Infer
+    // them from the sequence of times so overnight legs stay on the next day.
+    const inferNextDay = (minutes: number | null): number => {
+      if (minutes === null) return previousEventDay;
+      if (previousEventMinutes !== null && minutes < previousEventMinutes) {
+        return previousEventDay + 1;
+      }
+      return previousEventDay;
+    };
+
+    let arrivalDay: number | null = null;
+    if (explicitArrivalDay !== null) {
+      arrivalDay = Math.max(0, Math.round(explicitArrivalDay));
+    } else if (sharedDayRaw !== null) {
+      arrivalDay = Math.max(0, Math.round(sharedDayRaw));
+    } else if (arrivalMinutes !== null) {
+      arrivalDay = inferNextDay(arrivalMinutes);
+    }
+
+    let departureDay: number | null = null;
+    if (explicitDepartureDay !== null) {
+      departureDay = Math.max(0, Math.round(explicitDepartureDay));
+    } else if (sharedDayRaw !== null && arrivalDay === null) {
+      departureDay = Math.max(0, Math.round(sharedDayRaw));
+    } else if (departureMinutes !== null) {
+      if (arrivalMinutes !== null && arrivalDay !== null) {
+        departureDay =
+          departureMinutes < arrivalMinutes && explicitDepartureDay === null
+            ? arrivalDay + 1
+            : arrivalDay;
+      } else {
+        departureDay = inferNextDay(departureMinutes);
+      }
+    }
+
+    const dayOffset = Math.max(0, arrivalDay ?? departureDay ?? previousEventDay);
+
+    if (arrivalMinutes !== null && arrivalDay !== null) {
+      previousEventMinutes = arrivalMinutes;
+      previousEventDay = arrivalDay;
+    }
+    if (departureMinutes !== null && departureDay !== null) {
+      previousEventMinutes = departureMinutes;
+      previousEventDay = departureDay;
+    }
+
     const platformRaw = rec.platform ?? rec.pf ?? rec.platformNumber;
     const platform =
       typeof platformRaw === 'string' || typeof platformRaw === 'number'
@@ -194,7 +301,7 @@ export function normalizeIrctcTrainSchedule(
       stationCode,
       scheduledArrival,
       scheduledDeparture,
-      dayOffset: Math.max(0, dayOffset),
+      dayOffset,
       platform,
     });
   }

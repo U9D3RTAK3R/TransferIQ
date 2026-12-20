@@ -1,6 +1,10 @@
 import type { TripPackViewModel } from '../contracts';
 
-const BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') ?? '';
+const viteEnv = (
+  import.meta as ImportMeta & { env?: Record<string, string | boolean | undefined> }
+).env ?? {};
+const BASE =
+  (typeof viteEnv.VITE_API_BASE_URL === 'string' ? viteEnv.VITE_API_BASE_URL : '').replace(/\/+$/, '');
 
 function resolveUrl(path: string): string {
   const normalized = path.startsWith('/') ? path : `/${path}`;

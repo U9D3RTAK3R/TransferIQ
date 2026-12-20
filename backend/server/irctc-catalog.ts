@@ -1,7 +1,10 @@
 import {
+  isUsableIrctcCorridorTrain,
   normalizeIrctcCorridorTrains,
+  normalizeIrctcStations,
   normalizeIrctcTrainSchedule,
   type IrctcCorridorTrain,
+  type IrctcStationSummary,
 } from '../catalog/irctc-normalizer.ts';
 import type { TrainSchedule } from '../domain/index.ts';
 
@@ -31,6 +34,8 @@ const corridorCache = new Map<string, { trains: IrctcCorridorTrain[]; expiresAtM
 const corridorInFlight = new Map<string, Promise<IrctcCorridorTrain[]>>();
 const scheduleCache = new Map<string, { schedule: TrainSchedule | null; expiresAtMs: number }>();
 const scheduleInFlight = new Map<string, Promise<TrainSchedule | null>>();
+const stationCache = new Map<string, { stations: IrctcStationSummary[]; expiresAtMs: number }>();
+const stationInFlight = new Map<string, Promise<IrctcStationSummary[]>>();
 
 function getCacheTtlMs(): number {
   const raw = env('IRCTC_CATALOG_CACHE_TTL_MS');
@@ -78,6 +83,8 @@ export function clearIrctcCatalogCache(): void {
   corridorInFlight.clear();
   scheduleCache.clear();
   scheduleInFlight.clear();
+  stationCache.clear();
+  stationInFlight.clear();
 }
 
 async function fetchIrctcJson(url: string, apiKey: string, fetchImpl: typeof fetch): Promise<unknown> {
@@ -142,7 +149,9 @@ export async function fetchIrctcCorridorTrains(
       config.apiKey,
       opts.fetchImpl ?? fetch
     );
-    const trains = normalizeIrctcCorridorTrains(payload, fromCode, toCode);
+    const trains = normalizeIrctcCorridorTrains(payload, fromCode, toCode).filter(
+      isUsableIrctcCorridorTrain
+    );
     if (ttlMs > 0) {
       corridorCache.set(cacheKey, {
         trains,
@@ -206,5 +215,51 @@ export async function fetchIrctcTrainSchedule(
   });
 
   scheduleInFlight.set(cacheKey, promise);
+  return promise;
+}
+
+export async function fetchIrctcStations(
+  query: string,
+  opts: IrctcCatalogOptions = {}
+): Promise<IrctcStationSummary[]> {
+  const cleanQuery = query.trim();
+  if (!cleanQuery) return [];
+
+  const config = getIrctcCatalogConfig(opts);
+  if (!config) return [];
+
+  const cacheKey = `${config.baseUrl}#${cleanQuery.toLowerCase()}`;
+  const nowMs = opts.nowMs ?? Date.now();
+  const ttlMs = getCacheTtlMs();
+  if (!opts.bypassCache && ttlMs > 0) {
+    const cached = stationCache.get(cacheKey);
+    if (cached && cached.expiresAtMs > nowMs) return cached.stations;
+  }
+
+  const existing = stationInFlight.get(cacheKey);
+  if (existing) return existing;
+
+  const url = new URL('/api/v1/trains/stations', `${config.baseUrl}/`);
+  url.searchParams.set('q', cleanQuery);
+
+  const promise = (async () => {
+    const payload = await fetchIrctcJson(
+      url.toString(),
+      config.apiKey,
+      opts.fetchImpl ?? fetch
+    );
+    const stations = normalizeIrctcStations(payload);
+    if (ttlMs > 0) {
+      stationCache.set(cacheKey, {
+        stations,
+        expiresAtMs: (opts.nowMs ?? Date.now()) + ttlMs,
+      });
+    }
+    return stations;
+  })().finally(() => {
+    stationInFlight.delete(cacheKey);
+  });
+
+  stationInFlight.set(cacheKey, promise);
   return promise;
 }
